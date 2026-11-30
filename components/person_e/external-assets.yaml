@@ -31,7 +31,6 @@ assets:
       "[model]best_model.pth": "c49ca17f56922140ee8b9bbeae1daf38a5d030f2306f991bae5c361bc218076a"
       "[checkpoint]best_model.json": "f179d9136bcbbc31900223d698d3ce73a228597fa6a50f644106e4c46a993e9e"
       config.json: "07eec28babb8c489a000dfce4b9cc42c265556d6b3fc386ae5a90b91d0bcb027"
-      "threshold_bundle[223]_261027221211.json": "48f0bf54d3c7d3176b12aaa1310597a2f60511051b133f64de21be48a71d9a1f"
 
   - asset_id: clee-dxitem-embeddings-2607231639
     type: model_weight

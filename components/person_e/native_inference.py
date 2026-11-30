@@ -19,23 +19,18 @@ import torch.nn.functional as F
 
 from components.person_e.embedding_catalog import (
     load_embedding_bank as load_catalog_embedding_bank,
-    normalize_embedding_key,
 )
 from components.person_e.model.contracts import Case, ROI
+from components.person_e.selection import (
+    ALGORITHM,
+    ALGORITHM_VERSION,
+    SELECTION_SCOPE,
+    select_layer,
+)
 from contracts.paths import resolve_person_reference_path, resolve_run_path
 
 
 FINAL_RESULT_KEY = "finalResult"
-UNABLE_TO_DETERMINE = "unable_to_determine"
-HISTOLOGIC_TYPE_SEVERITY = (
-    "Normal(N)",
-    "Pathological Benign(PB)",
-    "Usual Ductal Hyperplasia(UDH)",
-    "Flat Epithelial Atypia(FEA)",
-    "Atypical Ductal Hyperplasia(ADH)",
-    "Ductal Carcinoma in Situ(DCIS)",
-    "Invasive Carcinoma(IC)",
-)
 
 
 @dataclass(frozen=True)
@@ -43,7 +38,6 @@ class NativeArtifacts:
     checkpoint_dir: Path
     config_path: Path
     model_checkpoint_path: Path
-    threshold_bundle_path: Path
     checkpoint_epoch: int
 
 
@@ -97,36 +91,10 @@ def resolve_native_artifacts(config: Mapping[str, Any]) -> NativeArtifacts:
     if not model_checkpoint_path.is_file():
         raise FileNotFoundError(f"CLEE prefix checkpoint is missing: {model_checkpoint_path}")
 
-    configured_threshold = config.get("threshold_bundle_path")
-    if configured_threshold:
-        threshold_path = _path(configured_threshold, "threshold_bundle_path")
-    else:
-        prefix = f"threshold_bundle[{epoch:03d}]_"
-        matches = sorted(
-            path
-            for path in checkpoint_dir.iterdir()
-            if path.name.startswith(prefix) and path.suffix == ".json"
-        )
-        if len(matches) != 1:
-            raise ValueError(
-                f"Expected one threshold bundle for checkpoint epoch {epoch}; "
-                f"found {len(matches)}"
-            )
-        threshold_path = matches[0]
-    if not threshold_path.is_file():
-        raise FileNotFoundError(f"CLEE threshold bundle is missing: {threshold_path}")
-
-    threshold = _json_object(threshold_path)
-    if int(threshold.get("epoch_idx", -1)) != epoch:
-        raise ValueError(
-            f"CLEE checkpoint/threshold epoch mismatch: {epoch} != "
-            f"{threshold.get('epoch_idx')!r}"
-        )
     return NativeArtifacts(
         checkpoint_dir=checkpoint_dir,
         config_path=config_path,
         model_checkpoint_path=model_checkpoint_path,
-        threshold_bundle_path=threshold_path,
         checkpoint_epoch=epoch,
     )
 
@@ -159,22 +127,9 @@ def _embedding_path(
     return result
 
 
-def _validate_checkpoint_metadata(
-    checkpoint_config: Mapping[str, Any],
-    threshold_bundle: Mapping[str, Any],
-    embedding_path: Path,
-) -> None:
+def _validate_checkpoint_metadata(checkpoint_config: Mapping[str, Any]) -> None:
     if checkpoint_config.get("model_variant", "CLEE") != "CLEE":
         raise ValueError("Native inference requires checkpoint model_variant='CLEE'")
-    if normalize_embedding_key(threshold_bundle.get("embedding_key")) != (
-        normalize_embedding_key(checkpoint_config.get("embedding_key"))
-    ):
-        raise ValueError("CLEE checkpoint/threshold embedding_key mismatch")
-    threshold_embedding = threshold_bundle.get("embedding_path")
-    if not isinstance(threshold_embedding, str) or (
-        Path(threshold_embedding).name != embedding_path.name
-    ):
-        raise ValueError("CLEE checkpoint/threshold embedding catalog mismatch")
 
 
 def _dtype(name: Any) -> torch.dtype:
@@ -427,62 +382,17 @@ def _vector(value: torch.Tensor) -> torch.Tensor:
     raise ValueError(f"Unsupported embedding shape: {tuple(result.shape)}")
 
 
-def _cosine_scores(
-    predicted: torch.Tensor,
-    embeddings: Mapping[str, torch.Tensor],
-    labels: Sequence[str],
-) -> dict[str, float]:
+def _cosine_score(predicted: torch.Tensor, anchor: torch.Tensor) -> float:
     predicted_vector = _vector(predicted)
-    scores: dict[str, float] = {}
-    for label in labels:
-        if label not in embeddings:
-            raise ValueError(f"Embedding bank is missing {label!r}")
-        anchor = _vector(embeddings[label])
-        if anchor.shape != predicted_vector.shape:
-            raise ValueError(
-                f"Embedding shape mismatch for {label}: "
-                f"{tuple(predicted_vector.shape)} != {tuple(anchor.shape)}"
-            )
-        scores[label] = float(F.cosine_similarity(predicted_vector, anchor, dim=0).item())
-    return scores
-
-
-def _pseudo_prediction(
-    *,
-    scores: Mapping[str, float],
-    labels: Sequence[str],
-    thresholds: Mapping[str, float | None],
-    case_label: str,
-    case_threshold: float,
-    chunk_idx: int,
-) -> dict[str, Any]:
-    candidates = [
-        (label, float(scores[label]))
-        for label in labels
-        if thresholds[label] is not None and scores[label] >= float(thresholds[label])
-    ]
-    candidates.sort(key=lambda pair: pair[1], reverse=True)
-    top_three = candidates[:3]
-    case_rank = labels.index(case_label)
-    assigned = next(
-        (label for label, _ in top_three if labels.index(label) <= case_rank),
-        UNABLE_TO_DETERMINE,
+    anchor_vector = _vector(anchor)
+    if anchor_vector.shape != predicted_vector.shape:
+        raise ValueError(
+            "Embedding shape mismatch: "
+            f"{tuple(predicted_vector.shape)} != {tuple(anchor_vector.shape)}"
+        )
+    return float(
+        F.cosine_similarity(predicted_vector, anchor_vector, dim=0).item()
     )
-    importance = float(scores[case_label])
-    return {
-        "chunk_idx": chunk_idx,
-        "assigned": assigned,
-        # Keep the report-conditioned score at full precision because the
-        # zero-candidate policy ranks terminal-layer ROIs by this value.
-        "importance": importance,
-        "assigned_as_ref": importance >= case_threshold,
-        "candidate@top3AUC": {
-            label: round(score, 6) for label, score in top_three
-        },
-        "candidate@ALL": {
-            label: round(float(scores[label]), 6) for label in labels
-        },
-    }
 
 
 def _chunk_case(source: Case, records: Sequence[_InputRecord]) -> Case:
@@ -504,32 +414,23 @@ def run_native_inference(
     artifacts = resolve_native_artifacts(config)
     options = _native_options(config)
     checkpoint_config = _json_object(artifacts.config_path)
-    threshold_bundle = _json_object(artifacts.threshold_bundle_path)
     weight_path = _path(options.get("weight_path"), "backend.model.weight_path")
     embedding_path = _embedding_path(checkpoint_config, options, weight_path)
-    _validate_checkpoint_metadata(
-        checkpoint_config, threshold_bundle, embedding_path
-    )
+    _validate_checkpoint_metadata(checkpoint_config)
     cfg = _build_model_config(checkpoint_config, options, weight_path, embedding_path)
 
     if DxItem not in support.effective_DxItem_list:
         raise ValueError(f"Native CLEE received unsupported DxItem: {DxItem}")
-    labels = list(support.active_DxResult_dict[DxItem])
-    if DxItem == "Histologic_Type":
-        if set(labels) != set(HISTOLOGIC_TYPE_SEVERITY):
-            raise ValueError(
-                "CLEE Histologic_Type label space does not match the supported "
-                "seven-class severity policy"
-            )
-        labels = list(HISTOLOGIC_TYPE_SEVERITY)
+    labels = support.active_DxResult_dict[DxItem]
     if case_label not in labels:
         raise ValueError(f"Native CLEE received unsupported {DxItem} result: {case_label}")
     embeddings = load_catalog_embedding_bank(
         embedding_path, cfg.embedding_key, cfg.model_name
     )
-    missing_labels = set(labels) - set(embeddings.get(DxItem, {}))
-    if missing_labels:
-        raise ValueError(f"CLEE embeddings are missing labels: {sorted(missing_labels)}")
+    if case_label not in embeddings.get(DxItem, {}):
+        raise ValueError(
+            f"CLEE embeddings are missing {DxItem}/{case_label}"
+        )
 
     image_root_raw = config.get("image_root")
     image_root = resolve_run_path(image_root_raw) if image_root_raw else None
@@ -549,22 +450,33 @@ def run_native_inference(
         if maximum <= 0:
             raise ValueError("max_roi_dxitem_inputs_per_forward must be positive")
         traces: dict[str, dict[str, Any]] = {record.roi_id: {} for record in records}
+        selection_by_roi_id: dict[str, dict[str, Any]] = {}
         pending = list(records)
+        layers: list[dict[str, Any]] = []
         layer_idx = 0
+        termination_reason = "no_rois"
         device_type = torch.device(cfg.device).type
         use_autocast = bool(getattr(cfg, "amp", True)) and device_type == "cuda"
         autocast = (
-            torch.autocast(device_type="cuda", dtype=_dtype(options.get("dtype", "bfloat16")))
+            torch.autocast(
+                device_type="cuda",
+                dtype=_dtype(options.get("dtype", "bfloat16")),
+            )
             if use_autocast
             else nullcontext()
         )
+        from components.person_e.adapter import (
+            build_evidence_prediction,
+            build_selection_detail,
+        )
+
         with torch.inference_mode(), autocast:
             while pending:
                 chunks = [
                     pending[start : start + maximum]
                     for start in range(0, len(pending), maximum)
                 ]
-                selected: list[_InputRecord] = []
+                layer_records: list[dict[str, Any]] = []
                 for chunk_idx, chunk in enumerate(chunks):
                     outputs = model(case=_chunk_case(source_case, chunk))
                     positions = outputs["prefix_positions"]
@@ -574,42 +486,77 @@ def run_native_inference(
                         predicted = outputs["last_hidden"][
                             0, position : position + int(model.prefix_len), :
                         ]
-                        scores = _cosine_scores(
-                            predicted, embeddings[DxItem], labels
+                        layer_records.append(
+                            {
+                                "input_record": record,
+                                "stable_key": record.roi.global_idx,
+                                "score": _cosine_score(
+                                    predicted,
+                                    embeddings[DxItem][case_label],
+                                ),
+                                "chunk_idx": chunk_idx,
+                            }
                         )
-                        prediction = _pseudo_prediction(
-                            scores=scores,
-                            labels=labels,
-                            thresholds=support.roi_classification_thresholds[DxItem],
-                            case_label=case_label,
-                            case_threshold=support.threshold_for(
-                                DxItem, case_label
-                            ),
-                            chunk_idx=chunk_idx,
-                        )
-                        traces[record.roi_id][str(layer_idx)] = {
-                            DxItem: prediction
-                        }
-                        traces[record.roi_id][FINAL_RESULT_KEY] = {
-                            DxItem: deepcopy(prediction)
-                        }
-                        if prediction["assigned_as_ref"]:
-                            selected.append(record)
                     del outputs
-                if len(chunks) == 1 or not selected or len(selected) == len(pending):
-                    break
-                pending = selected
-                layer_idx += 1
-        from components.person_e.adapter import apply_effective_selection
 
-        selection_by_roi_id, selection_summary = apply_effective_selection(
-            traces=traces,
-            global_idx_by_roi_id={
-                record.roi_id: record.roi.global_idx for record in records
-            },
-            DxItem=DxItem,
-            fallback_top_k=support.fallback_top_k,
-        )
+                result = select_layer(layer_records)
+                selected: list[_InputRecord] = []
+                for layer_record, annotation in zip(
+                    layer_records, result.annotations
+                ):
+                    record = layer_record["input_record"]
+                    prediction = build_evidence_prediction(
+                        score=layer_record["score"],
+                        chunk_idx=layer_record["chunk_idx"],
+                        layer_idx=layer_idx,
+                        annotation=annotation,
+                    )
+                    traces[record.roi_id][str(layer_idx)] = {
+                        DxItem: prediction
+                    }
+                    traces[record.roi_id][FINAL_RESULT_KEY] = {
+                        DxItem: deepcopy(prediction)
+                    }
+                    selection_by_roi_id[record.roi_id] = build_selection_detail(
+                        DxItem=DxItem,
+                        global_idx=record.roi.global_idx,
+                        score=layer_record["score"],
+                        layer_idx=layer_idx,
+                        annotation=annotation,
+                    )
+                    if annotation["assigned_as_ref"]:
+                        selected.append(record)
+
+                layer_summary = {
+                    **result.summary,
+                    "layer_idx": int(layer_idx),
+                    "input_count": len(pending),
+                    "forward_count": len(chunks),
+                }
+                layers.append(layer_summary)
+                if len(chunks) == 1:
+                    termination_reason = "single_chunk_completed"
+                elif not selected:
+                    termination_reason = "no_selected_references"
+                elif len(selected) == len(pending):
+                    termination_reason = "no_reduction"
+                else:
+                    pending = selected
+                    layer_idx += 1
+                    continue
+                layer_summary["termination_reason"] = termination_reason
+                break
+
+        selection_summary = {
+            "algorithm": ALGORITHM,
+            "algorithm_version": ALGORITHM_VERSION,
+            "scope": SELECTION_SCOPE,
+            "DxItem": DxItem,
+            "initial_input_count": len(records),
+            "layer_count": len(layers),
+            "termination_reason": termination_reason,
+            "layers": layers,
+        }
         return NativeInferenceResult(
             predictions_by_roi_id=traces,
             selection_by_roi_id=selection_by_roi_id,

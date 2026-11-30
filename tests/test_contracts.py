@@ -77,12 +77,16 @@ class ContractTests(unittest.TestCase):
         validate_artifact(example_report_tables())
         validate_case_list_input(json.loads(CASE_FIXTURE.read_text(encoding="utf-8")))
 
-    def test_case_list_rejects_structured_report_and_roi_output_fields(self) -> None:
+    def test_case_list_allows_ignored_structured_report_but_rejects_roi_fields(
+        self,
+    ) -> None:
         source = json.loads(CASE_FIXTURE.read_text(encoding="utf-8"))
-        broken = copy.deepcopy(source)
-        broken["case_list"][0]["structured_report"] = {}
-        with self.assertRaisesRegex(ContractError, "structured_report"):
-            validate_case_list_input(broken)
+        for ignored_value in ({}, None, "ignored", ["ignored"]):
+            with self.subTest(ignored_value=ignored_value):
+                accepted = copy.deepcopy(source)
+                accepted["case_list"][0]["structured_report"] = ignored_value
+                validate_case_list_input(accepted)
+
         broken = copy.deepcopy(source)
         broken["case_list"][0]["tissue_blocks"][0]["stains"][0]["roi_list"] = []
         with self.assertRaisesRegex(ContractError, "roi_list"):

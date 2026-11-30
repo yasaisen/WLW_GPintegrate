@@ -13,7 +13,7 @@ from components.person_e.embedding_catalog import (
     load_embedding_bank,
 )
 from components.person_e.native_inference import (
-    _pseudo_prediction,
+    _cosine_score,
     _read_wsi_roi,
     _resolve_data_path,
     resolve_native_artifacts,
@@ -101,20 +101,16 @@ class NativeInferenceTests(unittest.TestCase):
             ),
         )
 
-    def test_case_ceiling_and_importance_are_independent(self) -> None:
-        labels = ["Normal", "Benign", "Atypia", "Cancer"]
-        prediction = _pseudo_prediction(
-            scores={"Normal": 0.8, "Benign": 0.7, "Atypia": 0.65, "Cancer": 0.9},
-            labels=labels,
-            thresholds={label: 0.5 for label in labels},
-            case_label="Atypia",
-            case_threshold=0.6,
-            chunk_idx=2,
+    def test_report_conditioned_cosine_uses_only_the_case_anchor(self) -> None:
+        self.assertAlmostEqual(
+            1.0,
+            _cosine_score(torch.tensor([1.0, 2.0]), torch.tensor([1.0, 2.0])),
+            places=6,
         )
-        self.assertEqual("Normal", prediction["assigned"])
-        self.assertTrue(prediction["assigned_as_ref"])
-        self.assertEqual(0.65, prediction["importance"])
-        self.assertEqual(2, prediction["chunk_idx"])
+        self.assertAlmostEqual(
+            0.0,
+            _cosine_score(torch.tensor([1.0, 0.0]), torch.tensor([0.0, 1.0])),
+        )
 
     def test_wsi_crop_resamples_level_zero_rectangle(self) -> None:
         image = _read_wsi_roi(
@@ -129,7 +125,7 @@ class NativeInferenceTests(unittest.TestCase):
         self.assertEqual((500, 400), image.size)
         self.assertEqual("RGB", image.mode)
 
-    def test_checkpoint_manifest_selects_matching_threshold_bundle(self) -> None:
+    def test_checkpoint_manifest_resolves_without_threshold_bundle(self) -> None:
         with tempfile.TemporaryDirectory(
             dir=REFERENCE_ROOT / "person_e/checkpoint"
         ) as directory:
@@ -145,11 +141,9 @@ class NativeInferenceTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            bundle = root / "threshold_bundle[007]_fixture.json"
-            bundle.write_text(json.dumps({"epoch_idx": 7}), encoding="utf-8")
             artifacts = resolve_native_artifacts({"checkpoint_dir": str(root)})
-            self.assertEqual(bundle, artifacts.threshold_bundle_path)
             self.assertEqual(7, artifacts.checkpoint_epoch)
+            self.assertFalse(hasattr(artifacts, "threshold_bundle_path"))
 
 
 if __name__ == "__main__":

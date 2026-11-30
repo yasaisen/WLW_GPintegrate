@@ -23,6 +23,26 @@ FIXTURE = ROOT / "integration/fixtures/input/cases.example.json"
 
 
 class ContractExamplePipelineTest(unittest.TestCase):
+    def test_default_pipeline_discards_structured_report_without_reading_it(self) -> None:
+        source = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        raw_case = source["case_list"][0]
+        raw_case["structured_report"] = "intentionally-not-a-report"
+        validate_case_list_input(source)
+
+        materialized = run_pipeline._materialize_case(
+            source,
+            raw_case,
+            FIXTURE,
+            executor="local",
+        )
+
+        materialized_case = materialized["case_list"][0]
+        self.assertNotIn("structured_report", materialized_case)
+        self.assertEqual(
+            raw_case["report_raw_content"],
+            materialized_case["report_raw_content"],
+        )
+
     def test_only_explicit_case_errors_are_skippable(self) -> None:
         error = subprocess.CalledProcessError(
             1,

@@ -91,13 +91,13 @@ COMPONENTS = {
     "visual_filter": {
         "module": "components.person_d.visual_filter",
         "image_env": "WLW_IMAGE_PERSON_D",
-        "image": "wlw/person-d:0.2.0-lab23-production",
+        "image": "wlw/person-d:0.4.0-lab24-production",
         "gpu": True,
     },
     "clee": {
         "module": "components.person_e.clee",
         "image_env": "WLW_IMAGE_PERSON_E",
-        "image": "wlw/person-e:1.1.0-lab23-production",
+        "image": "wlw/person-e:1.2.0-lab24-production",
         "gpu": True,
     },
 }
@@ -325,7 +325,9 @@ def _materialize_case(
         and case.get("report_raw_content") == ""
     ):
         case["report_raw_content"] = STRUCTURED_REPORT_RAW_TEXT_PLACEHOLDER
-    # Component CaseList inputs intentionally exclude downstream metadata.
+    # The default pipeline accepts but deliberately ignores a source
+    # structured_report. Only the explicit --has-structured-report workflow
+    # consumes that field before materialization.
     case.pop("structured_report", None)
     if executor != "docker":
         return {"DxItem_list": source["DxItem_list"], "case_list": [case]}

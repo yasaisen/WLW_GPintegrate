@@ -10,6 +10,12 @@ from components.person_e.adapter import (
     load_checkpoint_support,
     run_backend,
 )
+from components.person_e.selection import (
+    ALGORITHM,
+    ALGORITHM_VERSION,
+    SELECTION_SCOPE,
+    SELECTION_SOURCE,
+)
 from contracts.metadata import ensure_same_case, iter_rois, single_case
 from contracts.paths import sibling_logical_path
 from contracts.runtime import cli_parser, load_config, load_inputs, write_artifact
@@ -102,10 +108,10 @@ def _clee_event(
         "reason": reason,
         "producer": config["component_version"],
         "backend": config["backend"]["mode"],
-        "checkpoint_epoch": support.checkpoint_epoch,
-        "bundle_id": support.bundle_id,
         "support_source": sibling_logical_path(support.config_path),
     }
+    if support.checkpoint_epoch is not None:
+        event["checkpoint_epoch"] = support.checkpoint_epoch
     if dx_pair_id is not None:
         event["dx_pair_id"] = dx_pair_id
     if query_ids:
@@ -170,7 +176,6 @@ def _prediction_event(
     support: CheckpointSupport,
     dx_pair_id: str,
     DxItem: str,
-    case_result: str,
     trace: Mapping[str, Any],
     selection_detail: Mapping[str, Any] | None,
     query_ids: list[str],
@@ -195,33 +200,74 @@ def _prediction_event(
             "evidence score in importance"
         )
     evidence_score = float(importance)
-    threshold = support.threshold_for(DxItem, case_result)
-    if selection_detail is None:
-        raw_retained = evidence_score >= threshold
-        selection_source = (
-            "zero_candidate_topk_fallback"
-            if assigned_as_ref and not raw_retained
-            else "threshold"
+    if not -1.0 <= evidence_score <= 1.0:
+        raise ValueError(
+            f"CLEE finalResult for {dx_pair_id}/{DxItem} has an invalid "
+            "cosine evidence score"
         )
-    else:
-        raw_retained = selection_detail.get("raw_retained")
-        selection_source = selection_detail.get("selection_source")
-        if not isinstance(raw_retained, bool):
-            raise ValueError(
-                f"CLEE selection audit for {dx_pair_id}/{DxItem} has no raw decision"
-            )
+    selection_source = prediction.get("selection_source")
+    cluster = prediction.get("cluster")
+    cluster_high = prediction.get("cluster_high")
+    cluster_selected = prediction.get("cluster_selected")
+    km2 = prediction.get("km2")
+    if selection_source != SELECTION_SOURCE:
+        raise ValueError(
+            f"CLEE finalResult for {dx_pair_id}/{DxItem} is not a KM2 decision"
+        )
+    if cluster not in ("low", "high", "undifferentiated"):
+        raise ValueError(
+            f"CLEE finalResult for {dx_pair_id}/{DxItem} has an invalid cluster"
+        )
+    if (
+        not isinstance(cluster_selected, bool)
+        or cluster_selected is not assigned_as_ref
+    ):
+        raise ValueError(
+            f"CLEE finalResult for {dx_pair_id}/{DxItem} has inconsistent KM2 selection"
+        )
+    expected_cluster_high = {
+        "low": False,
+        "high": True,
+        "undifferentiated": None,
+    }[cluster]
+    if cluster_high is not expected_cluster_high:
+        raise ValueError(
+            f"CLEE finalResult for {dx_pair_id}/{DxItem} has inconsistent cluster_high"
+        )
+    expected_selected = cluster in ("high", "undifferentiated")
+    if assigned_as_ref is not expected_selected:
+        raise ValueError(
+            f"CLEE finalResult for {dx_pair_id}/{DxItem} has inconsistent cluster selection"
+        )
+    if (
+        not isinstance(km2, Mapping)
+        or km2.get("algorithm") != ALGORITHM
+        or km2.get("algorithm_version") != ALGORITHM_VERSION
+        or km2.get("scope") != SELECTION_SCOPE
+        or km2.get("cluster") != cluster
+        or km2.get("cluster_high") is not cluster_high
+    ):
+        raise ValueError(
+            f"CLEE finalResult for {dx_pair_id}/{DxItem} has inconsistent KM2 diagnostics"
+        )
+
+    if selection_detail is not None:
         if selection_detail.get("effective_assigned_as_ref") is not assigned_as_ref:
             raise ValueError(
                 f"CLEE selection audit for {dx_pair_id}/{DxItem} disagrees "
                 "with assigned_as_ref"
             )
+        if selection_detail.get("selection_source") != SELECTION_SOURCE:
+            raise ValueError(
+                f"CLEE selection audit for {dx_pair_id}/{DxItem} is not KM2"
+            )
 
-    if selection_source == "zero_candidate_topk_fallback":
-        reason = "zero_candidate_topk_fallback"
-    elif raw_retained:
-        reason = "case_importance_threshold_met"
+    if assigned_as_ref and cluster == "undifferentiated":
+        reason = "km2_undifferentiated_selected"
+    elif assigned_as_ref:
+        reason = "km2_high_cluster_selected"
     else:
-        reason = "case_importance_threshold_not_met"
+        reason = "km2_low_cluster_rejected"
 
     numeric_layers = sorted(
         int(layer_key)
@@ -230,6 +276,10 @@ def _prediction_event(
     )
     if not numeric_layers:
         raise ValueError(f"CLEE prediction for {dx_pair_id} has no numeric layer")
+    if km2.get("layer_idx") != numeric_layers[-1]:
+        raise ValueError(
+            f"CLEE finalResult for {dx_pair_id}/{DxItem} has an invalid KM2 layer"
+        )
 
     event = _clee_event(
         config=config,
@@ -242,12 +292,12 @@ def _prediction_event(
     )
     event.update(
         {
-            "threshold": threshold,
-            "comparison": ">=",
-            "assigned": str(prediction["assigned"]),
             "assigned_as_ref": assigned_as_ref,
             "layer_idx": numeric_layers[-1],
             "chunk_idx": int(prediction["chunk_idx"]),
+            "selection_source": SELECTION_SOURCE,
+            "cluster": cluster,
+            "cluster_high": cluster_high,
         }
     )
     event["score"] = evidence_score
@@ -437,7 +487,6 @@ def main() -> None:
                     support=support,
                     dx_pair_id=dx_pair_id,
                     DxItem=DxItem,
-                    case_result=str(case_result),
                     trace=trace,
                     selection_detail=(
                         backend_result.selection_by_roi_id.get(roi_id)
@@ -456,16 +505,13 @@ def main() -> None:
         "backend": config["backend"]["mode"],
         "execution_statuses": sorted(set(backend_statuses)) or ["not_invoked"],
         "checkpoint_config_path": sibling_logical_path(support.config_path),
-        "threshold_bundle_path": sibling_logical_path(
-            support.threshold_bundle_path
-        ),
         "checkpoint_epoch": support.checkpoint_epoch,
-        "bundle_id": support.bundle_id,
-        "threshold_policy": support.threshold_policy,
-        "threshold_resolutions": support.threshold_resolution_records,
-        "selection_scope": "case_x_DxItem",
-        "zero_candidate_fallback_policy": "terminal_layer_top_k",
-        "fallback_top_k": support.fallback_top_k,
+        "selection_algorithm": ALGORITHM,
+        "selection_algorithm_version": ALGORITHM_VERSION,
+        "selection_source": SELECTION_SOURCE,
+        "selection_scope": SELECTION_SCOPE,
+        "selection_max_k": None,
+        "fallback_enabled": False,
         "selection_summaries": selection_summaries,
         "support_policy": (
             "checkpoint_active_label_space"

@@ -68,6 +68,10 @@ Canonical schemas：
 }
 ```
 
+`case_list[].structured_report` 可作為選配欄位存在於原始 CaseList。一般 pipeline 只允許並移除該欄位，
+不驗證或使用其內容；只有明確傳入 `--has-structured-report` 時，runner 才會採用其 `DxItems` 並略過
+report decomposition。
+
 ### Report Decompose output：`[D] D.DxPairs@2.0`
 
 ```json

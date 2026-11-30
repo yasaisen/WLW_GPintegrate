@@ -11,6 +11,13 @@ import subprocess
 import tempfile
 from typing import Any, Mapping, Sequence
 
+from components.person_e.selection import (
+    ALGORITHM,
+    ALGORITHM_VERSION,
+    SELECTION_SCOPE,
+    SELECTION_SOURCE,
+    select_layer,
+)
 from contracts.metadata import iter_rois
 from contracts.paths import (
     PROJECT_ROOT,
@@ -21,43 +28,23 @@ from contracts.paths import (
 
 
 FINAL_RESULT_KEY = "finalResult"
-UNABLE_TO_DETERMINE = "unable_to_determine"
-EVIDENCE_THRESHOLD_BUNDLE_SCHEMA = "clee_evidence_threshold_bundle_v1"
-LEGACY_THRESHOLD_BUNDLE_SCHEMA = "clee_threshold_bundle_v3"
-SUPPORTED_THRESHOLD_BUNDLE_SCHEMAS = (
-    EVIDENCE_THRESHOLD_BUNDLE_SCHEMA,
-    LEGACY_THRESHOLD_BUNDLE_SCHEMA,
-)
-THRESHOLD_POLICY_BY_DXITEM = "by_DxItem"
-THRESHOLD_POLICY_BY_DXRESULT = "by_DxResult"
-THRESHOLD_POLICIES = (
-    THRESHOLD_POLICY_BY_DXITEM,
-    THRESHOLD_POLICY_BY_DXRESULT,
-)
-SELECTION_SOURCE_THRESHOLD = "threshold"
-SELECTION_SOURCE_ZERO_CANDIDATE_FALLBACK = (
-    "zero_candidate_topk_fallback"
-)
-ZERO_CANDIDATE_FALLBACK_POLICY = "terminal_layer_top_k"
+_FORBIDDEN_SELECTION_CONFIG_KEYS = {
+    "fallback_enable",
+    "fallback_top_k",
+    "selection_max_k",
+    "threshold_bundle_path",
+    "threshold_policy",
+}
 
 
 @dataclass(frozen=True)
 class CheckpointSupport:
     config_path: Path
     model_checkpoint_path: Path | None
-    threshold_bundle_path: Path
     active_DxItem_list: tuple[str, ...]
     active_DxResult_dict: dict[str, tuple[str, ...]]
     effective_DxItem_list: tuple[str, ...]
-    checkpoint_epoch: int
-    bundle_id: str
-    threshold_policy: str
-    fallback_top_k: int
-    case_importance_thresholds: dict[str, float]
-    resolved_case_importance_thresholds: dict[
-        str, dict[str, dict[str, Any]]
-    ]
-    roi_classification_thresholds: dict[str, dict[str, float | None]]
+    checkpoint_epoch: int | None
 
     def supports(self, DxItem: str, DxResult: str | None = None) -> bool:
         if DxItem not in self.effective_DxItem_list:
@@ -65,27 +52,6 @@ class CheckpointSupport:
         if DxResult is None:
             return True
         return DxResult in self.active_DxResult_dict.get(DxItem, ())
-
-    def threshold_resolution(
-        self, DxItem: str, DxResult: str
-    ) -> dict[str, Any]:
-        try:
-            return self.resolved_case_importance_thresholds[DxItem][DxResult]
-        except KeyError as error:
-            raise ValueError(
-                f"No resolved CLEE evidence threshold for {DxItem}/{DxResult}"
-            ) from error
-
-    def threshold_for(self, DxItem: str, DxResult: str) -> float:
-        return float(self.threshold_resolution(DxItem, DxResult)["threshold"])
-
-    @property
-    def threshold_resolution_records(self) -> list[dict[str, Any]]:
-        return [
-            dict(self.resolved_case_importance_thresholds[DxItem][DxResult])
-            for DxItem in self.effective_DxItem_list
-            for DxResult in self.active_DxResult_dict.get(DxItem, ())
-        ]
 
 
 @dataclass(frozen=True)
@@ -115,7 +81,7 @@ def resolve_project_path(raw_path: str | None) -> Path | None:
 
 def _checkpoint_paths(
     config: Mapping[str, Any],
-) -> tuple[Path, Path | None, Path, int | None]:
+) -> tuple[Path, Path | None, int | None]:
     checkpoint_dir = resolve_project_path(config.get("checkpoint_dir"))
     model_checkpoint_path: Path | None = None
     checkpoint_epoch: int | None = None
@@ -154,33 +120,7 @@ def _checkpoint_paths(
             f"{config_path}"
         )
 
-    threshold_path = resolve_project_path(config.get("threshold_bundle_path"))
-    if threshold_path is None:
-        if checkpoint_dir is None:
-            raise ValueError(
-                "threshold_bundle_path is required when checkpoint_dir is absent"
-            )
-        epoch_prefix = f"threshold_bundle[{checkpoint_epoch:03d}]_"
-        matches = sorted(
-            path
-            for path in checkpoint_dir.iterdir()
-            if path.name.startswith(epoch_prefix) and path.suffix == ".json"
-        )
-        if len(matches) != 1:
-            raise ValueError(
-                "Expected one threshold bundle for checkpoint epoch "
-                f"{checkpoint_epoch}, "
-                f"found {len(matches)}"
-            )
-        threshold_path = matches[0]
-    if not threshold_path.is_file():
-        raise FileNotFoundError(f"CLEE threshold bundle does not exist: {threshold_path}")
-    return (
-        config_path,
-        model_checkpoint_path,
-        threshold_path,
-        checkpoint_epoch,
-    )
+    return config_path, model_checkpoint_path, checkpoint_epoch
 
 
 def _prefix_label_space(
@@ -266,84 +206,26 @@ def _prefix_label_space(
     return prefix_space
 
 
-def _usable_threshold(
-    threshold_info: Any,
-    *,
-    description: str,
-    required: bool,
-) -> float | None:
-    if not isinstance(threshold_info, Mapping):
-        if required:
-            raise ValueError(f"Missing threshold information for {description}")
-        return None
-    threshold = threshold_info.get("threshold")
-    if threshold is None:
-        if required:
-            raise ValueError(f"Missing threshold for {description}")
-        return None
-    if threshold_info.get("comparison") != ">=":
-        raise ValueError(f"Unsupported threshold comparison for {description}")
-    value = float(threshold)
-    if not math.isfinite(value):
-        raise ValueError(f"Non-finite threshold for {description}")
-    return value
-
-
 def load_checkpoint_support(config: Mapping[str, Any]) -> CheckpointSupport:
-    """Read checkpoint-declared support without importing the CLEE runtime."""
+    """Read checkpoint-declared label support without calibration artifacts."""
 
-    (
-        config_path,
-        model_checkpoint_path,
-        threshold_path,
-        manifest_epoch,
-    ) = _checkpoint_paths(config)
+    obsolete = sorted(_FORBIDDEN_SELECTION_CONFIG_KEYS.intersection(config))
+    if obsolete:
+        raise ValueError(
+            "Exact KM2 does not accept threshold, cap, or fallback options: "
+            f"{obsolete}"
+        )
+    config_path, model_checkpoint_path, manifest_epoch = _checkpoint_paths(config)
     checkpoint_config = _load_json(config_path)
-    threshold_bundle = _load_json(threshold_path)
-
-    if threshold_bundle.get("schema_version") not in (
-        SUPPORTED_THRESHOLD_BUNDLE_SCHEMAS
-    ):
-        raise ValueError(
-            "Unsupported CLEE threshold schema: "
-            f"{threshold_bundle.get('schema_version')!r}"
-        )
-    if threshold_bundle.get("source_split") != "valid":
-        raise ValueError("CLEE thresholds must be calibrated from the valid split")
-    if threshold_bundle.get("score_type") != "cosine_similarity":
-        raise ValueError("CLEE selection requires cosine_similarity thresholds")
-    threshold_epoch = int(threshold_bundle.get("epoch_idx", -1))
-    if manifest_epoch is not None and threshold_epoch != manifest_epoch:
-        raise ValueError(
-            "CLEE checkpoint/threshold epoch mismatch: "
-            f"{manifest_epoch} != {threshold_epoch}"
-        )
-
     config_active_items, config_active_results = _prefix_label_space(
         checkpoint_config,
         model_checkpoint_path,
     )
-    label_space = threshold_bundle.get("label_space", {})
-    threshold_active_items = tuple(
-        str(item) for item in label_space.get("active_DxItem_list", [])
-    )
-    threshold_active_results = {
-        str(item): tuple(str(result) for result in results)
-        for item, results in label_space.get("active_DxResult_dict", {}).items()
-    }
-    if config_active_items != threshold_active_items:
-        raise ValueError(
-            "CLEE config/threshold active_DxItem_list mismatch: "
-            f"config={config_active_items}, threshold={threshold_active_items}"
-        )
-    if config_active_results != threshold_active_results:
-        raise ValueError("CLEE config/threshold active_DxResult_dict mismatch")
 
     raw_policy = config.get("wlw_supported_dx_items")
     if raw_policy is None:
-        # The checkpoint and its validation-calibrated threshold bundle are the
-        # authoritative declaration of the label space.  A deployment may
-        # still provide an explicit list to narrow (never expand) that space.
+        # The checkpoint is authoritative for the label space. A deployment
+        # may still provide an explicit list to narrow (never expand) it.
         effective_items = config_active_items
     elif (
         isinstance(raw_policy, Sequence)
@@ -367,325 +249,58 @@ def load_checkpoint_support(config: Mapping[str, Any]) -> CheckpointSupport:
     if not effective_items:
         raise ValueError("No effective CLEE DxItems remain after deployment policy")
 
-    threshold_policy = str(
-        config.get("threshold_policy", THRESHOLD_POLICY_BY_DXITEM)
-    )
-    if threshold_policy not in THRESHOLD_POLICIES:
-        raise ValueError(
-            f"threshold_policy must be one of {THRESHOLD_POLICIES!r}"
-        )
-    fallback_top_k = config.get("fallback_top_k", 1)
-    if (
-        isinstance(fallback_top_k, bool)
-        or not isinstance(fallback_top_k, int)
-        or fallback_top_k <= 0
-    ):
-        raise ValueError("fallback_top_k must be a positive integer")
-
-    case_importance = threshold_bundle.get("case_importance", {})
-    if not isinstance(case_importance, Mapping):
-        raise ValueError("CLEE case_importance must be an object")
-    if case_importance.get("calibration_level") != "DxItem":
-        raise ValueError("CLEE case_importance calibration_level must be DxItem")
-    by_DxItem = case_importance.get("by_DxItem", {})
-    if not isinstance(by_DxItem, Mapping):
-        raise ValueError("CLEE case_importance.by_DxItem must be an object")
-    by_DxResult = case_importance.get("by_DxResult", {})
-    if threshold_policy == THRESHOLD_POLICY_BY_DXRESULT and not isinstance(
-        by_DxResult, Mapping
-    ):
-        raise ValueError(
-            "by_DxResult policy requires case_importance.by_DxResult"
-        )
-    if not isinstance(by_DxResult, Mapping):
-        by_DxResult = {}
-
-    case_thresholds: dict[str, float] = {}
-    resolved_thresholds: dict[str, dict[str, dict[str, Any]]] = {}
-    roi_thresholds: dict[str, dict[str, float | None]] = {}
-    all_roi_thresholds = threshold_bundle.get("roi_classification", {})
-    for DxItem in effective_items:
-        item_threshold = _usable_threshold(
-            by_DxItem.get(DxItem),
-            description=f"case_importance.by_DxItem[{DxItem!r}]",
-            required=True,
-        )
-        assert item_threshold is not None
-        case_thresholds[DxItem] = item_threshold
-        resolved_thresholds[DxItem] = {}
-        item_result_thresholds = by_DxResult.get(DxItem, {})
-        if item_result_thresholds is None:
-            item_result_thresholds = {}
-        if not isinstance(item_result_thresholds, Mapping):
-            raise ValueError(
-                f"case_importance.by_DxResult[{DxItem!r}] must be an object"
-            )
-        for DxResult in config_active_results.get(DxItem, ()):
-            threshold = item_threshold
-            resolved_policy = THRESHOLD_POLICY_BY_DXITEM
-            reason = "selected_policy"
-            if threshold_policy == THRESHOLD_POLICY_BY_DXRESULT:
-                result_info = item_result_thresholds.get(DxResult)
-                status = (
-                    str(result_info.get("status"))
-                    if isinstance(result_info, Mapping)
-                    and result_info.get("status")
-                    else None
-                )
-                result_threshold = (
-                    None
-                    if status not in (None, "ok")
-                    else _usable_threshold(
-                        result_info,
-                        description=(
-                            "case_importance.by_DxResult"
-                            f"[{DxItem!r}][{DxResult!r}]"
-                        ),
-                        required=False,
-                    )
-                )
-                if result_threshold is not None:
-                    threshold = result_threshold
-                    resolved_policy = THRESHOLD_POLICY_BY_DXRESULT
-                    reason = "checkpoint_seen_with_calibrated_threshold"
-                else:
-                    reason = (
-                        status
-                        if status not in (None, "ok")
-                        else "missing_case_importance_by_DxResult_threshold"
-                    )
-            resolved_thresholds[DxItem][DxResult] = {
-                "DxItem": DxItem,
-                "DxResult": DxResult,
-                "checkpoint_seen": True,
-                "requested_policy": threshold_policy,
-                "resolved_policy": resolved_policy,
-                "reason": reason,
-                "threshold": threshold,
-                "comparison": ">=",
-            }
-
-        item_thresholds = all_roi_thresholds.get(DxItem)
-        if not isinstance(item_thresholds, Mapping):
-            raise ValueError(f"Missing CLEE ROI thresholds for {DxItem}")
-        roi_thresholds[DxItem] = {}
-        for DxResult in config_active_results.get(DxItem, ()):
-            result_info = item_thresholds.get(DxResult)
-            if not isinstance(result_info, Mapping):
-                raise ValueError(f"Missing CLEE ROI threshold for {DxItem}/{DxResult}")
-            if result_info.get("comparison") != ">=":
-                raise ValueError(
-                    f"Unsupported CLEE ROI threshold comparison for "
-                    f"{DxItem}/{DxResult}"
-                )
-            raw_threshold = result_info.get("threshold")
-            roi_thresholds[DxItem][DxResult] = (
-                None if raw_threshold is None else float(raw_threshold)
-            )
-
     return CheckpointSupport(
         config_path=config_path,
         model_checkpoint_path=model_checkpoint_path,
-        threshold_bundle_path=threshold_path,
         active_DxItem_list=config_active_items,
         active_DxResult_dict=config_active_results,
         effective_DxItem_list=effective_items,
-        checkpoint_epoch=threshold_epoch,
-        bundle_id=str(threshold_bundle.get("bundle_id") or "unidentified-bundle"),
-        threshold_policy=threshold_policy,
-        fallback_top_k=int(fallback_top_k),
-        case_importance_thresholds=case_thresholds,
-        resolved_case_importance_thresholds=resolved_thresholds,
-        roi_classification_thresholds=roi_thresholds,
+        checkpoint_epoch=manifest_epoch,
     )
 
 
-def _stable_global_idx_key(global_idx: Any) -> tuple[str, Any]:
-    if isinstance(global_idx, bool):
-        return ("bool", int(global_idx))
-    if isinstance(global_idx, int):
-        return ("int", global_idx)
-    if isinstance(global_idx, float):
-        if not math.isfinite(global_idx):
-            raise ValueError("ROI global_idx must be finite")
-        return ("float", global_idx)
-    if isinstance(global_idx, str):
-        return ("str", global_idx)
-    raise ValueError(f"Unsupported ROI global_idx: {global_idx!r}")
-
-
-def apply_effective_selection(
+def build_evidence_prediction(
     *,
-    traces: Mapping[str, dict[str, Any]],
-    global_idx_by_roi_id: Mapping[str, Any],
-    DxItem: str,
-    fallback_top_k: int,
-) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """Apply terminal-layer fallback without losing raw threshold decisions."""
-
-    if (
-        isinstance(fallback_top_k, bool)
-        or not isinstance(fallback_top_k, int)
-        or fallback_top_k <= 0
-    ):
-        raise ValueError("fallback_top_k must be a positive integer")
-
-    records: list[dict[str, Any]] = []
-    for roi_id, trace in traces.items():
-        final = trace.get(FINAL_RESULT_KEY)
-        prediction = final.get(DxItem) if isinstance(final, Mapping) else None
-        if not isinstance(prediction, Mapping):
-            raise ValueError(f"CLEE trace for {roi_id}/{DxItem} has no finalResult")
-        raw_retained = prediction.get("assigned_as_ref")
-        if not isinstance(raw_retained, bool):
-            raise ValueError(
-                f"CLEE trace for {roi_id}/{DxItem} has no raw decision"
-            )
-        evidence_score = float(prediction["importance"])
-        if not math.isfinite(evidence_score):
-            raise ValueError(f"CLEE evidence score for {roi_id}/{DxItem} is not finite")
-        numeric_layers = sorted(
-            int(layer_key)
-            for layer_key, layer in trace.items()
-            if layer_key != FINAL_RESULT_KEY
-            and str(layer_key).isdigit()
-            and isinstance(layer, Mapping)
-            and DxItem in layer
-        )
-        if not numeric_layers:
-            raise ValueError(f"CLEE trace for {roi_id}/{DxItem} has no numeric layer")
-        records.append({
-            "roi_id": roi_id,
-            "global_idx": global_idx_by_roi_id[roi_id],
-            "raw_retained": raw_retained,
-            "evidence_score": evidence_score,
-            "last_layer_idx": numeric_layers[-1],
-        })
-
-    raw_selected = [record for record in records if record["raw_retained"]]
-    terminal_layer_idx: int | None = None
-    fallback_pool: list[dict[str, Any]] = []
-    fallback_selected: list[dict[str, Any]] = []
-    if records and not raw_selected:
-        terminal_layer_idx = max(record["last_layer_idx"] for record in records)
-        fallback_pool = [
-            record
-            for record in records
-            if record["last_layer_idx"] == terminal_layer_idx
-        ]
-        fallback_pool.sort(key=lambda record: (
-            -record["evidence_score"],
-            _stable_global_idx_key(record["global_idx"]),
-        ))
-        fallback_selected = fallback_pool[:fallback_top_k]
-
-    fallback_rank_by_roi_id = {
-        record["roi_id"]: rank
-        for rank, record in enumerate(fallback_selected, start=1)
-    }
-    selection_by_roi_id: dict[str, dict[str, Any]] = {}
-    for record in records:
-        roi_id = record["roi_id"]
-        fallback_rank = fallback_rank_by_roi_id.get(roi_id)
-        effective = bool(record["raw_retained"] or fallback_rank is not None)
-        detail: dict[str, Any] = {
-            "DxItem": DxItem,
-            "global_idx": record["global_idx"],
-            "raw_retained": bool(record["raw_retained"]),
-            "effective_assigned_as_ref": effective,
-            "evidence_score": float(record["evidence_score"]),
-            "selection_source": SELECTION_SOURCE_THRESHOLD,
-            "last_layer_idx": int(record["last_layer_idx"]),
-        }
-        if fallback_rank is not None:
-            detail.update({
-                "selection_source": (
-                    SELECTION_SOURCE_ZERO_CANDIDATE_FALLBACK
-                ),
-                "fallback_rank": int(fallback_rank),
-                "fallback_top_k": int(fallback_top_k),
-                "fallback_layer_idx": int(terminal_layer_idx),
-                "fallback_pool_size": int(len(fallback_pool)),
-            })
-        selection_by_roi_id[roi_id] = detail
-
-        targets = (
-            traces[roi_id][str(record["last_layer_idx"])][DxItem],
-            traces[roi_id][FINAL_RESULT_KEY][DxItem],
-        )
-        for target in targets:
-            target["assigned_as_ref"] = effective
-
-    summary = {
-        "scope": "case_x_DxItem",
-        "DxItem": DxItem,
-        "fallback_policy": ZERO_CANDIDATE_FALLBACK_POLICY,
-        "fallback_top_k": int(fallback_top_k),
-        "candidate_assignment_count": len(records),
-        "raw_retained_count": len(raw_selected),
-        "effective_retained_count": len(raw_selected) + len(fallback_selected),
-        "fallback_applied": bool(fallback_selected),
-        "fallback_reason": (
-            "raw_retained_count_zero"
-            if fallback_selected
-            else ("no_candidate_assignments" if not records else None)
-        ),
-        "terminal_layer_idx": terminal_layer_idx,
-        "fallback_pool_size": len(fallback_pool),
-        "fallback_selections": [
-            {
-                "roi_id": record["roi_id"],
-                "global_idx": record["global_idx"],
-                "rank": rank,
-                "evidence_score": float(record["evidence_score"]),
-            }
-            for rank, record in enumerate(fallback_selected, start=1)
-        ],
-    }
-    return selection_by_roi_id, summary
-
-
-def _fixture_scores(
-    labels: Sequence[str],
-    case_label: str,
-    global_idx: int,
-    score_cycle: Sequence[float],
-) -> dict[str, float]:
-    importance = float(score_cycle[global_idx % len(score_cycle)])
-    scores = {
-        label: round(max(-1.0, importance - 0.35 - index * 0.01), 6)
-        for index, label in enumerate(labels)
-    }
-    scores[case_label] = round(importance, 6)
-    return scores
-
-
-def _fixture_prediction(
-    DxItem: str,
-    case_label: str,
-    global_idx: int,
+    score: float,
     chunk_idx: int,
-    support: CheckpointSupport,
-    score_cycle: Sequence[float],
+    layer_idx: int,
+    annotation: Mapping[str, Any],
 ) -> dict[str, Any]:
-    labels = support.active_DxResult_dict[DxItem]
-    all_scores = _fixture_scores(labels, case_label, global_idx, score_cycle)
-    candidate_pairs = []
-    for label in labels:
-        threshold = support.roi_classification_thresholds[DxItem][label]
-        if threshold is not None and all_scores[label] >= threshold:
-            candidate_pairs.append((label, all_scores[label]))
-    candidate_pairs.sort(key=lambda item: item[1], reverse=True)
-    assigned = candidate_pairs[0][0] if candidate_pairs else UNABLE_TO_DETERMINE
-    importance = all_scores[case_label]
-    assigned_as_ref = importance >= support.threshold_for(DxItem, case_label)
+    """Build the contract payload for one KM2-annotated ROI assignment."""
+
+    km2 = deepcopy(dict(annotation["km2"]))
+    km2["layer_idx"] = int(layer_idx)
     return {
-        "chunk_idx": chunk_idx,
-        "assigned": assigned,
-        "importance": importance,
-        "assigned_as_ref": assigned_as_ref,
-        "candidate@top3AUC": dict(candidate_pairs[:3]),
-        "candidate@ALL": all_scores,
+        "chunk_idx": int(chunk_idx),
+        "importance": float(score),
+        "assigned_as_ref": bool(annotation["assigned_as_ref"]),
+        "cluster": str(annotation["cluster"]),
+        "cluster_high": annotation["cluster_high"],
+        "cluster_selected": bool(annotation["cluster_selected"]),
+        "selection_source": str(annotation["selection_source"]),
+        "km2": km2,
+    }
+
+
+def build_selection_detail(
+    *,
+    DxItem: str,
+    global_idx: Any,
+    score: float,
+    layer_idx: int,
+    annotation: Mapping[str, Any],
+) -> dict[str, Any]:
+    return {
+        "DxItem": DxItem,
+        "global_idx": global_idx,
+        "effective_assigned_as_ref": bool(annotation["assigned_as_ref"]),
+        "evidence_score": float(score),
+        "selection_source": str(annotation["selection_source"]),
+        "last_layer_idx": int(layer_idx),
+        "cluster": str(annotation["cluster"]),
+        "cluster_high": annotation["cluster_high"],
+        "cluster_selected": bool(annotation["cluster_selected"]),
+        "km2": deepcopy(dict(annotation["km2"])),
     }
 
 
@@ -697,54 +312,98 @@ def run_fixture_backend(
     max_inputs_per_forward: int,
     score_cycle: Sequence[float],
 ) -> BackendResult:
-    """Produce CLEE-shaped traces for contract/E2E tests only."""
+    """Produce deterministic KM2 traces for contract/E2E tests only."""
 
     if max_inputs_per_forward <= 0:
         raise ValueError("max_roi_dxitem_inputs_per_forward must be positive")
     if not score_cycle:
         raise ValueError("fixture_importance_score_cycle must not be empty")
+    if not support.supports(DxItem, case_label):
+        raise ValueError(f"Unsupported fixture label: {DxItem}/{case_label}")
 
     roi_records = [
         (roi["roi_id"], int(roi["global_idx"]))
         for _, roi in iter_rois(input_payload)
     ]
     traces: dict[str, dict[str, Any]] = {roi_id: {} for roi_id, _ in roi_records}
+    selection_by_roi_id: dict[str, dict[str, Any]] = {}
     pending = list(roi_records)
+    layers: list[dict[str, Any]] = []
     layer_idx = 0
+    termination_reason = "no_rois"
     while pending:
-        selected: list[tuple[str, int]] = []
         chunks = [
             pending[index : index + max_inputs_per_forward]
             for index in range(0, len(pending), max_inputs_per_forward)
         ]
+        layer_records: list[dict[str, Any]] = []
         for chunk_idx, chunk in enumerate(chunks):
             for roi_id, global_idx in chunk:
-                prediction = _fixture_prediction(
-                    DxItem=DxItem,
-                    case_label=case_label,
-                    global_idx=global_idx,
-                    chunk_idx=chunk_idx,
-                    support=support,
-                    score_cycle=score_cycle,
+                layer_records.append(
+                    {
+                        "roi_id": roi_id,
+                        "global_idx": global_idx,
+                        "stable_key": global_idx,
+                        "score": float(
+                            score_cycle[global_idx % len(score_cycle)]
+                        ),
+                        "chunk_idx": chunk_idx,
+                    }
                 )
-                traces[roi_id][str(layer_idx)] = {DxItem: prediction}
-                traces[roi_id][FINAL_RESULT_KEY] = {
-                    DxItem: deepcopy(prediction)
-                }
-                if prediction["assigned_as_ref"] is True:
-                    selected.append((roi_id, global_idx))
 
-        if len(chunks) == 1 or not selected or len(selected) == len(pending):
-            break
-        pending = selected
-        layer_idx += 1
+        result = select_layer(layer_records)
+        selected: list[tuple[str, int]] = []
+        for record, annotation in zip(layer_records, result.annotations):
+            roi_id = record["roi_id"]
+            prediction = build_evidence_prediction(
+                score=record["score"],
+                chunk_idx=record["chunk_idx"],
+                layer_idx=layer_idx,
+                annotation=annotation,
+            )
+            traces[roi_id][str(layer_idx)] = {DxItem: prediction}
+            traces[roi_id][FINAL_RESULT_KEY] = {DxItem: deepcopy(prediction)}
+            selection_by_roi_id[roi_id] = build_selection_detail(
+                DxItem=DxItem,
+                global_idx=record["global_idx"],
+                score=record["score"],
+                layer_idx=layer_idx,
+                annotation=annotation,
+            )
+            if annotation["assigned_as_ref"]:
+                selected.append((roi_id, record["global_idx"]))
 
-    selection_by_roi_id, selection_summary = apply_effective_selection(
-        traces=traces,
-        global_idx_by_roi_id=dict(roi_records),
-        DxItem=DxItem,
-        fallback_top_k=support.fallback_top_k,
-    )
+        layer_summary = {
+            **result.summary,
+            "layer_idx": int(layer_idx),
+            "input_count": len(pending),
+            "forward_count": len(chunks),
+        }
+        layers.append(layer_summary)
+
+        if len(chunks) == 1:
+            termination_reason = "single_chunk_completed"
+        elif not selected:
+            termination_reason = "no_selected_references"
+        elif len(selected) == len(pending):
+            termination_reason = "no_reduction"
+        else:
+            pending = selected
+            layer_idx += 1
+            continue
+        layer_summary["termination_reason"] = termination_reason
+        break
+
+    selection_summary = {
+        "algorithm": ALGORITHM,
+        "algorithm_version": ALGORITHM_VERSION,
+        "scope": SELECTION_SCOPE,
+        "DxItem": DxItem,
+        "initial_input_count": len(roi_records),
+        "layer_count": len(layers),
+        "termination_reason": termination_reason,
+        "layers": layers,
+    }
 
     return BackendResult(
         predictions_by_roi_id=traces,
@@ -761,6 +420,58 @@ def _format_command(
     if not template:
         raise ValueError("external_command backend requires command_template")
     return [str(part).format_map(replacements) for part in template]
+
+
+def _canonical_external_prediction(
+    prediction: Mapping[str, Any], *, layer_idx: int
+) -> dict[str, Any]:
+    """Normalize a CAES-KM2 payload to the WLW prediction contract."""
+
+    raw_score = prediction.get("evidence_score", prediction.get("importance"))
+    if isinstance(raw_score, bool):
+        raise ValueError("External CLEE evidence score must be numeric")
+    try:
+        score = float(raw_score)
+    except (TypeError, ValueError) as error:
+        raise ValueError("External CLEE evidence score must be numeric") from error
+    if not math.isfinite(score) or not -1.0 <= score <= 1.0:
+        raise ValueError("External CLEE evidence score is invalid")
+
+    km2 = prediction.get("km2")
+    if not isinstance(km2, Mapping) or km2.get("algorithm") != ALGORITHM:
+        raise ValueError("External CLEE prediction has no KM2 diagnostics")
+    assigned_as_ref = prediction.get("assigned_as_ref")
+    cluster = prediction.get("cluster", km2.get("cluster"))
+    cluster_high = prediction.get("cluster_high")
+    cluster_selected = prediction.get("cluster_selected")
+    if not isinstance(assigned_as_ref, bool):
+        raise ValueError("External CLEE assigned_as_ref must be boolean")
+    if cluster not in ("low", "high", "undifferentiated"):
+        raise ValueError("External CLEE cluster is invalid")
+    expected_cluster_high = {
+        "low": False,
+        "high": True,
+        "undifferentiated": None,
+    }[cluster]
+    if cluster_high is not expected_cluster_high:
+        raise ValueError("External CLEE cluster_high is inconsistent")
+    if cluster_selected is not assigned_as_ref:
+        raise ValueError("External CLEE cluster selection is inconsistent")
+    if prediction.get("selection_source") != SELECTION_SOURCE:
+        raise ValueError("External CLEE decision is not KM2")
+
+    normalized_km2 = deepcopy(dict(km2))
+    normalized_km2["layer_idx"] = int(layer_idx)
+    return {
+        "chunk_idx": int(prediction["chunk_idx"]),
+        "importance": score,
+        "assigned_as_ref": assigned_as_ref,
+        "cluster": cluster,
+        "cluster_high": cluster_high,
+        "cluster_selected": cluster_selected,
+        "selection_source": SELECTION_SOURCE,
+        "km2": normalized_km2,
+    }
 
 
 def run_external_backend(
@@ -802,8 +513,7 @@ def run_external_backend(
             "max_roi_dxitem_inputs_per_forward": str(
                 int(config["max_roi_dxitem_inputs_per_forward"])
             ),
-            "threshold_policy": support.threshold_policy,
-            "fallback_top_k": str(support.fallback_top_k),
+            "selection_method": "km2",
         }
         command = _format_command(backend.get("command_template", []), replacements)
         subprocess.run(
@@ -830,14 +540,95 @@ def run_external_backend(
                 "Inference-only CLEE output must preserve roi_id and add "
                 "pseudo_DxPair to every submitted ROI"
             )
-        predictions[roi_id] = pseudo_DxPair
+        numeric_layers = sorted(
+            int(layer_key)
+            for layer_key in pseudo_DxPair
+            if str(layer_key).isdigit()
+        )
+        if not numeric_layers:
+            raise ValueError(
+                f"External CLEE trace for {roi_id}/{DxItem} has no numeric layer"
+            )
+        normalized_trace: dict[str, Any] = {}
+        for layer_idx in numeric_layers:
+            layer = pseudo_DxPair.get(str(layer_idx))
+            prediction = layer.get(DxItem) if isinstance(layer, Mapping) else None
+            if not isinstance(prediction, Mapping):
+                raise ValueError(
+                    f"External CLEE trace for {roi_id}/{DxItem} has an invalid "
+                    f"layer {layer_idx}"
+                )
+            normalized_trace[str(layer_idx)] = {
+                DxItem: _canonical_external_prediction(
+                    prediction, layer_idx=layer_idx
+                )
+            }
+        final = pseudo_DxPair.get(FINAL_RESULT_KEY)
+        final_prediction = final.get(DxItem) if isinstance(final, Mapping) else None
+        if not isinstance(final_prediction, Mapping):
+            raise ValueError(
+                f"External CLEE trace for {roi_id}/{DxItem} has no finalResult"
+            )
+        normalized_trace[FINAL_RESULT_KEY] = {
+            DxItem: _canonical_external_prediction(
+                final_prediction, layer_idx=numeric_layers[-1]
+            )
+        }
+        predictions[roi_id] = normalized_trace
         global_idx_by_roi_id[roi_id] = roi["global_idx"]
-    selection_by_roi_id, selection_summary = apply_effective_selection(
-        traces=predictions,
-        global_idx_by_roi_id=global_idx_by_roi_id,
-        DxItem=DxItem,
-        fallback_top_k=support.fallback_top_k,
-    )
+    selection_by_roi_id: dict[str, dict[str, Any]] = {}
+    for roi_id, trace in predictions.items():
+        final = trace.get(FINAL_RESULT_KEY)
+        prediction = final.get(DxItem) if isinstance(final, Mapping) else None
+        if not isinstance(prediction, Mapping):
+            raise ValueError(
+                f"External CLEE trace for {roi_id}/{DxItem} has no finalResult"
+            )
+        if prediction.get("selection_source") != SELECTION_SOURCE:
+            raise ValueError(
+                f"External CLEE trace for {roi_id}/{DxItem} is not a KM2 decision"
+            )
+        km2 = prediction.get("km2")
+        if not isinstance(km2, Mapping) or km2.get("algorithm") != ALGORITHM:
+            raise ValueError(
+                f"External CLEE trace for {roi_id}/{DxItem} has no KM2 diagnostics"
+            )
+        numeric_layers = sorted(
+            int(layer_key)
+            for layer_key, layer in trace.items()
+            if str(layer_key).isdigit()
+            and isinstance(layer, Mapping)
+            and DxItem in layer
+        )
+        if not numeric_layers:
+            raise ValueError(
+                f"External CLEE trace for {roi_id}/{DxItem} has no numeric layer"
+            )
+        score = float(prediction["importance"])
+        if not math.isfinite(score) or not -1.0 <= score <= 1.0:
+            raise ValueError(
+                f"External CLEE score for {roi_id}/{DxItem} is invalid"
+            )
+        selection_by_roi_id[roi_id] = {
+            "DxItem": DxItem,
+            "global_idx": global_idx_by_roi_id[roi_id],
+            "effective_assigned_as_ref": bool(prediction["assigned_as_ref"]),
+            "evidence_score": score,
+            "selection_source": SELECTION_SOURCE,
+            "last_layer_idx": numeric_layers[-1],
+            "cluster": prediction["cluster"],
+            "cluster_high": prediction["cluster_high"],
+            "cluster_selected": bool(prediction["cluster_selected"]),
+            "km2": deepcopy(dict(km2)),
+        }
+    selection_summary = {
+        "algorithm": ALGORITHM,
+        "algorithm_version": ALGORITHM_VERSION,
+        "scope": SELECTION_SCOPE,
+        "DxItem": DxItem,
+        "candidate_assignment_count": len(predictions),
+        "external_trace_validated": True,
+    }
     return BackendResult(
         predictions_by_roi_id=predictions,
         execution_status="external_completed",

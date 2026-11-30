@@ -127,14 +127,16 @@ Canonical schemas：
   "schema_version": "2.0",
   "artifact_id": "I-case-001",
   "case_id": "case-001",
-  "producer": "person-e/clee:1.1.0",
+  "producer": "person-e/clee:1.2.0",
   "payload": {
     "data_mode": "inference",
     "DxItem_list": ["Histologic_Type"],
     "reference_versions": {
       "clee_inference": {
         "backend": "native",
-        "<checkpoint/threshold provenance>": "見 canonical output"
+        "selection_algorithm": "exact_1d_kmedoids_L1",
+        "selection_algorithm_version": "km2_v1",
+        "selection_scope": "case_x_DxItem_x_layer"
       }
     },
     "case_list": [
@@ -155,21 +157,34 @@ Canonical schemas：
                       "0": {
                         "Histologic_Type": {
                           "chunk_idx": 0,
-                          "assigned": "<class>",
                           "importance": 0.82,
                           "assigned_as_ref": true,
-                          "candidate@top3AUC": {"<class>": 0.8},
-                          "candidate@ALL": {"<class>": 0.8}
+                          "cluster": "high",
+                          "cluster_high": true,
+                          "cluster_selected": true,
+                          "selection_source": "KM2",
+                          "km2": {
+                            "algorithm": "exact_1d_kmedoids_L1",
+                            "algorithm_version": "km2_v1",
+                            "status": "ok",
+                            "scope": "case_x_DxItem_x_layer",
+                            "candidate_count": 4,
+                            "cluster": "high",
+                            "cluster_high": true,
+                            "layer_idx": 0
+                          }
                         }
                       },
                       "finalResult": {
                         "Histologic_Type": {
                           "chunk_idx": 0,
-                          "assigned": "<class>",
                           "importance": 0.82,
                           "assigned_as_ref": true,
-                          "candidate@top3AUC": {"<class>": 0.8},
-                          "candidate@ALL": {"<class>": 0.8}
+                          "cluster": "high",
+                          "cluster_high": true,
+                          "cluster_selected": true,
+                          "selection_source": "KM2",
+                          "km2": {"<same KM2 diagnostics>": "as layer 0"}
                         }
                       }
                     },
@@ -183,12 +198,13 @@ Canonical schemas：
                         "action": "evidence_evaluated",
                         "status": "selected",
                         "selected": true,
-                        "reason": "case_importance_threshold_met",
-                        "producer": "person-e/clee:1.1.0",
+                        "reason": "km2_high_cluster_selected",
+                        "producer": "person-e/clee:1.2.0",
                         "backend": "native",
                         "dx_pair_id": "case-001-dx-001",
-                        "threshold": 0.7,
-                        "comparison": ">=",
+                        "selection_source": "KM2",
+                        "cluster": "high",
+                        "cluster_high": true,
                         "score": 0.82
                       }
                     ],
@@ -215,8 +231,8 @@ Canonical schemas：
 
 ```text
 WLW_GPintegrate/components/person_e/       # CLEE adapter、native backend、環境與 configs
-reference/person_e/checkpoint/             # MedGemma、embedding、CLEE prefix/checkpoint、threshold bundle
-reference/person_e/template_ref/           # fixture label space 與測試 threshold
+reference/person_e/checkpoint/             # MedGemma、embedding、CLEE prefix/checkpoint
+reference/person_e/template_ref/           # fixture label space
 run/output/pipeline/cases/<case_id>/        # D、H、I
 run/output/materialized/person_e/           # 選配 ROI materialization
 run/cache/person_e/                         # external-command/native 暫存
@@ -225,11 +241,11 @@ run/cache/person_e/                         # external-command/native 暫存
 - `configs/default.json` 是 deterministic fixture，只供 contract／pipeline 測試。
 - `configs/native.json` 是 native inference 設定；部署前由 `native.example.json` 複製並填入可驗證路徑。
 - checkpoint active label space 是 authority；deployment whitelist 只能縮小，不能擴張 checkpoint 支援範圍。
-- 正式設定固定使用 `clee-261027221211` epoch 223 與同 epoch 的 validation-calibrated threshold bundle。
+- 正式設定固定使用 `clee-261027221211` epoch 223；不載入 threshold bundle。
 - `DxItem_embeddings_2607231639.pt/` 是含 `embedding_manifest.json` 的唯讀目錄，不再是單一 `.pt` 檔。
-- evidence retention 使用 `case_importance.by_DxResult`；個別 DxResult 不可校準時才記錄原因並降級至 `by_DxItem`，不得挪用 `roi_classification` threshold。
-- 零候選 policy 的 scope 是 case × DxItem；raw retained count 為 0 時，只在 terminal layer 依 evidence score 降冪、stable `global_idx` 破同分，取 `fallback_top_k`（預設 1）。
-- 模型、embedding、checkpoint、threshold 本體不進 Git 或 image；在 `external-assets.yaml` 記錄 revision、
+- evidence retention 固定使用 Exact 1D Two-Medoids；scope 是 case × DxItem × layer，所有 forward chunks 必須先合併再分群。
+- 單筆與全相等 pool 依 KM2 特殊規則選取；不套 Top-K cap，也不提供 fallback。
+- 模型、embedding、checkpoint 本體不進 Git 或 image；在 `external-assets.yaml` 記錄 revision、
   SHA-256、license 與 mount path。
 - D/H/I、ROI crop、backend 暫存與 log 一律位於 sibling `run/`。
 
@@ -256,14 +272,14 @@ python -m components.person_e.clee \
 ```
 
 正式 native inference 將 config 改為 `components/person_e/configs/native.json`。D/H case 不一致、資產缺失、
-checkpoint/threshold epoch 不相容、CUDA 不可用、backend coverage 不完整或輸出違反 schema 時必須
+checkpoint 不相容、CUDA 不可用、KM2 selector 失敗、backend coverage 不完整或輸出違反 schema 時必須
 non-zero exit，不得寫出部分 I。
 
 ## 5. Dockerfile／requirements.txt
 
 目前 component manifest 的正式需求為：
 
-- Component version：`1.1.0`
+- Component version：`1.2.0`
 - Python：`3.10`
 - CUDA runtime：`11.8`
 - GPU：必要，至少 1 張
@@ -277,7 +293,7 @@ non-zero exit，不得寫出部分 I。
 ```bash
 docker build --no-cache \
   -f components/person_e/Dockerfile \
-  -t wlw/person-e:1.1.0 .
+  -t wlw/person-e:1.2.0 .
 ```
 
 clean-machine 測試需包含 fixture CPU path 與 native GPU path。Docker build 不得下載私有模型或 checkpoint；
@@ -308,16 +324,16 @@ upstream skipped、空 eligible set 與多 DxItem 合併。
 
 ## 7. README 必填資訊
 
-列出 component/version、D/H/I schema、MedGemma 與 CLEE checkpoint revision、embedding／threshold bundle、
+列出 component/version、D/H/I schema、MedGemma 與 CLEE checkpoint revision、embedding、
 Python/PyTorch/Transformers/CUDA、GPU 數量、最低 VRAM、CPU fixture 支援、資產 logical path 與 SHA-256、
-label-space/threshold authority、chunk 行為、CLI、Docker build/run、canonical example、錯誤條件與限制。
+label-space authority、KM2 與 chunk 行為、CLI、Docker build/run、canonical example、錯誤條件與限制。
 
 ## 8. 提交檢查
 
 - [ ] I 通過 schema 與 selection semantics，H ROI 全數保留。
 - [ ] fixture、空 eligible、multi-DxItem、native GPU smoke 與錯誤路徑皆通過。
-- [ ] checkpoint epoch、threshold bundle、label space 與 component version 可相互驗證。
-- [ ] `by_DxResult` resolution／`by_DxItem` fallback 與 terminal-layer Top-K audit 可由 `reference_versions.clee_inference` 重建。
+- [ ] checkpoint epoch、label space 與 component version 可相互驗證。
+- [ ] 每層 KM2 partition、tie-break、cluster 與 promotion audit 可由 `reference_versions.clee_inference` 和 `pseudo_DxPair` 重建。
 - [ ] clean-machine image 可跑 fixture 與掛載 reference 後的 native smoke。
 - [ ] source、configs、examples、tests、Dockerfile、requirements、README、PREPARATION 已提交。
 - [ ] 模型與 checkpoint 只放 `reference/person_e/`；run artifacts、cache、crop 與 credential 不提交。

@@ -208,6 +208,8 @@ contract 名稱、schema version、必要欄位及多輸入的 `case_id` 一致�
 
 框架另定義 `CaseListInput@1.0` 作為 multi-case runner 的入口。若要修改元件間欄位或語意，應先更新
 schema 與 canonical example，再同步上下游；不要只在 producer 中增加未宣告欄位。
+CaseList case 可帶選配 `structured_report`；一般 pipeline 會忽略並在 component handoff 前移除它，
+只有 `--has-structured-report` 模式會明確讀取該欄位。
 
 ## Production 與 Example Profiles
 
@@ -250,8 +252,8 @@ Production runner 期待以下 image tags：
 wlw/person-a:0.10.0-lab23-production
 wlw/person-b:0.5.0-lab23-production
 wlw/person-c:0.1.0-lab23-production
-wlw/person-d:0.2.0-lab23-production
-wlw/person-e:1.1.0-lab23-production
+wlw/person-d:0.4.0-lab24-production
+wlw/person-e:1.2.0-lab24-production
 ```
 
 可由專案根目錄分別建立：
@@ -260,8 +262,8 @@ wlw/person-e:1.1.0-lab23-production
 docker build -f components/person_a/Dockerfile -t wlw/person-a:0.10.0-lab23-production .
 docker build -f components/person_b/Dockerfile -t wlw/person-b:0.5.0-lab23-production .
 docker build -f components/person_c/Dockerfile -t wlw/person-c:0.1.0-lab23-production .
-docker build -f components/person_d/Dockerfile -t wlw/person-d:0.2.0-lab23-production .
-docker build -f components/person_e/Dockerfile -t wlw/person-e:1.1.0-lab23-production .
+docker build -f components/person_d/Dockerfile -t wlw/person-d:0.4.0-lab24-production .
+docker build -f components/person_e/Dockerfile -t wlw/person-e:1.2.0-lab24-production .
 ```
 
 正式流程需要 NVIDIA Container Toolkit 與可用 CUDA GPU。已驗證環境為 RTX 4090 24 GB、driver
