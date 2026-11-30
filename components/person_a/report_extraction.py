@@ -1,4 +1,8 @@
-"""Reusable report-text extraction boundary for Report Decompose.
+"""Legacy pre-lab_19 report-text extraction implementation.
+
+``components.person_a.report_decompose`` no longer imports this module. The
+production Report Decompose path uses only the ported lab_19 deterministic
+rules and never invokes this module's MedGemma backend.
 
 The original Query_Design scripts read whole Excel workbooks and wrote their
 own JSON files.  In the integrated pipeline, ``table_parsers`` owns workbook

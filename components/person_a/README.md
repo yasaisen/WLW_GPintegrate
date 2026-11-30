@@ -19,8 +19,9 @@ command-line order.
 
 ## Behavior
 
-- VGHTC: use the original hospital Regex only.
-- CGMH: use the hospital Regex first and MedGemma for configured fallback cases.
+- VGHTC and CGMH: use the complete deterministic rule parser ported from
+  `lab_19/metadata/analysis/report_decomposer.py`; Report Decompose never calls
+  MedGemma or another language model.
 - Normalize Histologic Type to `UDH`, `FEA`, `ADH`, `DCIS`, `IC`, `OTHER`, or
   `AMBIGUOUS`; keep other diagnostic items as free text.
 - Preserve case, block, stain, WSI identity, and WSI filepath in D.
@@ -33,7 +34,8 @@ command-line order.
 - Python 3.11
 - PyTorch 2.6.0 with CUDA 12.4
 - Transformers 5.16.1, Accelerate 1.14.0, bitsandbytes 0.50.1
-- NVIDIA GPU required for MedGemma and the learnable query backend
+- Report Decompose is CPU-only; an NVIDIA GPU is required by the learnable
+  Query Generation backend.
 
 External files are not committed or copied into the image:
 
@@ -41,7 +43,6 @@ External files are not committed or copied into the image:
 reference/person_a/
 ├── checkpoint/
 │   ├── gemma-3-1b-it/                 # complete materialized model directory
-│   ├── medgemma-1.5-4b-it/            # complete authorized pinned model directory
 │   └── soft_prompt_stage2_64SP_50epoch_chunk_option_conditions_retrieval_mixed_best.pt
 └── template_ref/
     ├── DxStructuredCandidates_integrated.json
@@ -50,11 +51,10 @@ reference/person_a/
     └── query_generation_smoke_evidence.json
 ```
 
-`external-assets.yaml` declares five fixed single-file assets and two local model
-trees. Model metadata (paths, sizes, SHA-256) is versioned with the code; the
-weights remain external. Production configs specify `model_path` under
-`../reference/person_a/checkpoint/`. Both loaders verify the fixed model tree
-before calling `from_pretrained(local_path, local_files_only=True)`.
+`external-assets.yaml` declares five fixed single-file assets and the Query
+Generation model tree. Model metadata is versioned with the code; weights remain
+external. The Query Generation loader verifies the fixed model tree before
+calling `from_pretrained(local_path, local_files_only=True)`.
 
 Mount the sibling `reference/` directory read-only at `/reference` and `run/`
 read-write at `/run`. Prepared local inference needs neither an HF token nor
@@ -65,20 +65,20 @@ Model integrity is always enforced, including when synthetic single-file
 assets use `record_only`. Missing/extra files, size/digest mismatches, wrong
 model identity/revision, or paths escaping the model root stop inference.
 Expected manifests are read afresh; runtime never regenerates its baseline.
-D/G provenance records verified identity, revision, manifest SHA and tree SHA.
+D records the rule algorithm and candidate reference; model-invoked G records
+verified identity, revision, manifest SHA and tree SHA.
 
-Both trusted manifests are versioned in `model-manifests/`: seven files for
-Gemma and fifteen for MedGemma. Deployments must materialize both authorized
-pinned model directories externally before model-invoked inference. Missing
-files fail closed; Regex-only paths and public examples remain model-free.
+The trusted Gemma manifest is versioned in `model-manifests/`. Deployments must
+materialize the authorized pinned Gemma directory before Query Generation.
+Missing files fail closed; Report Decompose and public examples remain model-free.
 See [LOCAL_MODELS.md](LOCAL_MODELS.md) for preparation, source attestation, and
 `validate_local_delivery.ps1` for reproducible clean-build/offline acceptance.
 
 The checked-in learnable profile caps GPU placement at `1200MiB` and allows
 `12GiB` CPU offload. Plan at least 16 GB host RAM including overhead; this is a
 planning budget, not a measured minimum. The 4 GB GPU placement profile is not
-a certified minimum for both models. GPU inference is required by production
-configs; no production CPU fallback has been qualified.
+a certified minimum for Query Generation. GPU inference is required by the
+learnable Query Generation config; Report Decompose does not require a GPU.
 
 ## CLI
 
@@ -135,7 +135,7 @@ docker build \
 The default image entrypoint is `report_decompose`:
 
 ```bash
-docker run --rm --gpus all --network none \
+docker run --rm --network none \
   -v "$(pwd)/../reference:/reference:ro" \
   -v "$(pwd)/../run:/run" \
   wlw/person-a:0.10.0 \
@@ -157,5 +157,5 @@ docker compose -f integration/compose.yaml config --quiet
 ```
 
 The CLI exits non-zero and does not write a partial artifact when input schema,
-case identity, external assets, model loading, or output schema validation fails.
+case identity, external assets, or output schema validation fails.
 Reports without Histologic Type are valid and do not emit that DxItem.

@@ -85,7 +85,7 @@ def prepare_local_model(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--asset", required=True, choices=("gemma-query-generator", "medgemma-report-extractor"))
+    parser.add_argument("--asset", required=True, choices=("gemma-query-generator",))
     parser.add_argument("--token-env", default="HF_TOKEN")
     args = parser.parse_args()
     print(json.dumps(prepare_local_model(args.asset, token_env=args.token_env), indent=2))

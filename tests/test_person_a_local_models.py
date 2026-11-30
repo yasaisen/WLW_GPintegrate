@@ -72,12 +72,11 @@ class LocalModelTests(unittest.TestCase):
         self.assertEqual(2, result["file_count"])
         self.assertEqual(64, len(result["tree_sha256"]))
 
-    def test_production_model_configs_have_trusted_pinned_manifests(self) -> None:
+    def test_query_generation_model_config_has_trusted_pinned_manifest(self) -> None:
         component = MANIFEST_PATH.parent
         assets = load_external_asset_manifest()["assets"]
-        report = json.loads((component / "configs/report_decompose.default.json").read_text(encoding="utf-8"))["report_extraction"]["medgemma"]
         query = json.loads((component / "configs/query_generation.learnable.json").read_text(encoding="utf-8"))["backend"]
-        for config in (report, query):
+        for config in (query,):
             model_id = config.get("model_id", config.get("model_name"))
             entries = [asset for asset in assets if asset.get("source") == f"huggingface:{model_id}"]
             self.assertEqual(1, len(entries))
@@ -454,28 +453,28 @@ class LocalModelTests(unittest.TestCase):
                 with self.assertRaises(LearnableQueryGenerationError):
                     generator._load()
 
-    def test_d_retains_model_verification_only_when_model_is_invoked(self) -> None:
+    def test_d_rule_decomposer_never_invokes_medgemma(self) -> None:
         from components.person_a.report_decompose import build_artifact
 
         component = Path(__file__).resolve().parents[1] / "components/person_a"
         source = json.loads((component / "examples/report_decompose/case_list.valid.json").read_text(encoding="utf-8"))
         source["DxItem_list"] = ["Histologic_Type"]
         source["case_list"][0]["hospital"] = "CGMH"
-        config = json.loads((component / "configs/report_decompose.default.json").read_text(encoding="utf-8"))
-        provenance = self.verify()
-        fake = SimpleNamespace(
-            extract=lambda report, items: {"Histologic_Type": "Atypical ductal hyperplasia"},
-            provenance=provenance, generation_count=1,
+        source["case_list"][0]["report_raw_content"] = (
+            "DX:. Breast, left, core needle biopsy----"
+            "Atypical ductal hyperplasia."
         )
-        with patch("components.person_a.medgemma_extractor.MedGemmaExtractor", return_value=fake):
-            artifact = build_artifact(source, config)
-        validate_artifact(artifact, "D.DxPairs")
-        self.assertEqual(provenance, artifact["payload"]["reference_versions"]["medgemma_report_extraction"])
-        source["case_list"][0]["hospital"] = "VGHTC"
+        config = json.loads((component / "configs/report_decompose.default.json").read_text(encoding="utf-8"))
         with patch("components.person_a.medgemma_extractor.MedGemmaExtractor") as factory:
             artifact = build_artifact(source, config)
         factory.assert_not_called()
+        validate_artifact(artifact, "D.DxPairs")
         self.assertNotIn("medgemma_report_extraction", artifact["payload"]["reference_versions"])
+        self.assertFalse(
+            artifact["payload"]["reference_versions"]["report_decomposer"][
+                "model_used"
+            ]
+        )
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@
       "date": "",
       "source": {},
       "organ": "Breast",
-      "report_raw_content": "Synthetic test report. Diagnosis: atypical ductal hyperplasia.",
+      "report_raw_content": "DX:. Breast, left, core needle biopsy----Atypical ductal hyperplasia.",
       "tissue_blocks": [
         {
           "block_id": "A",

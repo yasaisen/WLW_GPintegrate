@@ -129,8 +129,8 @@ canonical template：多出的節點丟棄，缺少、型別錯誤或 condition 
 production profile 可改用已驗證的 canonical diagnosis，以同一模型、soft prompt 與 chunks 重試；
 兩次嘗試的狀態與 response hash 都會寫入 provenance，不會退回 deterministic reference backend。
 
-報告解析採 hospital routing：目前 VGHTC 由正式 regex extractor 處理；其他院別與 MedGemma fallback
-規則請見 [Person A README](components/person_a/README.md)。
+報告解析採移植自 lab_19 的 VGHTC／CGMH 完整規則解析器，不載入或呼叫語言模型；規則與限制請見
+[Person A README](components/person_a/README.md)。
 
 ### Person B：文獻準備與檢索
 
@@ -219,7 +219,7 @@ production 是無參數預設，會檢查各 config 是否真的是正式模式�
 
 | Stage | Production config | 模式 |
 |---|---|---|
-| Report Decompose | `person_a/configs/report_decompose.default.json` | hospital-routed extraction |
+| Report Decompose | `person_a/configs/report_decompose.default.json` | lab_19 deterministic rules |
 | Interest Pattern | `person_c/configs/region_proposal.json` | CONCH + vMF region proposal |
 | Knowledge Retrieval | `person_b/configs/dense.default.json` | dense retrieval |
 | Query Generation | `person_a/configs/query_generation.production.json` | learnable soft prompt、single GPU |

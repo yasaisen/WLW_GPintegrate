@@ -1,8 +1,8 @@
 # Person A configs
 
 - `example.json`: deterministic public contract smoke test; no external assets.
-- `report_decompose.default.json`: production report extraction. VGHTC uses Regex;
-  CGMH uses Regex and invokes MedGemma according to the configured fallback rules.
+- `report_decompose.default.json`: deterministic VGHTC/CGMH rule decomposition
+  ported from the lab_19 report decomposer; it has no model backend.
 - `query_generation.default.json`: default learnable Query Generation profile;
   it contains no condition-reference backend or fallback.
 - `query_generation.learnable.json`: Gemma plus the Stage 2 condition soft-prompt;
@@ -29,15 +29,14 @@ The visual attribute template is condition-free; all output conditions are
 produced by the learned backend.
 
 Production paths are logical sibling paths under `../reference/person_a/`.
-Both production model blocks require an explicit `model_path` under `checkpoint/`:
-`gemma-3-1b-it/` for Query Generation and `medgemma-1.5-4b-it/` for extraction.
-`model_name` (Gemma) and `model_id` (MedGemma) remain original Hub identities;
-`model_revision` must match the trusted external-asset declaration and tree manifest.
+Query Generation requires an explicit Gemma `model_path` under
+`checkpoint/gemma-3-1b-it/`; Report Decompose requires no model. `model_name`
+and `model_revision` must match the trusted external-asset declaration and tree manifest.
 The model tree is always verified before local-only loading; `record_only` only
 applies to single-file experimental/synthetic assets. No runtime token or model
 download is required or supported. Framework caches, if needed, stay under `run/`.
-Both trusted model manifests are provided. Authorized model weights must be
-materialized separately. See `../LOCAL_MODELS.md`.
+The trusted Gemma manifest is provided. Authorized model weights must be
+materialized separately for Query Generation. See `../LOCAL_MODELS.md`.
 
 Configs must not contain credentials, developer home directories, report data,
 WSI data, or model files.

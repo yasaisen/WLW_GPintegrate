@@ -102,11 +102,11 @@ print('Image runtime source fingerprints match the checkout')
 
     if ($PrepareModels) {
         # Only explicit preparation has network, credentials and a writable
-        # reference mount. The two inference processes below receive none.
+        # reference mount. The inference processes below receive none.
         $envFile = Join-Path $repoRoot 'integration/.env'
         if (-not (Test-Path -LiteralPath $envFile -PathType Leaf)) { throw "Preparation requires an existing authorized HF_TOKEN in $envFile" }
         $preparationMounts = @('run', '--rm', '--env-file', $envFile, '-v', "${referenceRoot}:/reference", '-v', "${validationRoot}:/run", '--entrypoint', 'python', $Image)
-        foreach ($asset in @('gemma-query-generator', 'medgemma-report-extractor')) {
+        foreach ($asset in @('gemma-query-generator')) {
             Invoke-DockerCheck -Name "prepare-$asset" -DockerArgs ($preparationMounts + @('-m', 'components.person_a.prepare_local_models', '--asset', $asset))
         }
     }
@@ -128,31 +128,33 @@ load_inputs(['/run/input/D_dx_pairs.valid.json','/run/F.reference-smoke.json'], 
 print('Runtime input paths and schemas PASS')
 '@
     Invoke-DockerCheck -Name 'runtime-inputs' -DockerArgs ($runtimeMounts + @('-c', $inputCheck))
-    Invoke-DockerCheck -Name 'medgemma-real-d' -DockerArgs ($runtimeMounts + @('-m', 'components.person_a.report_decompose', '--input', "$example/case_list.valid.json", '--output', '/run/D.medgemma.json', '--config', '/app/components/person_a/configs/report_decompose.default.json'))
+    Invoke-DockerCheck -Name 'rule-real-d' -DockerArgs ($runtimeMounts + @('-m', 'components.person_a.report_decompose', '--input', "$example/case_list.valid.json", '--output', '/run/D.rule.json', '--config', '/app/components/person_a/configs/report_decompose.default.json'))
     $check = @'
 import json
 import sys
 from pathlib import Path
 from contracts.runtime import validate_artifact
 from contracts.metadata import dx_items
-for filename, contract, key in [('D.medgemma.json','D.DxPairs','medgemma_report_extraction'),('G.gemma.json','G.VisualAttributeQueries','learnable_query_generation')]:
+for filename, contract, key in [('D.rule.json','D.DxPairs','report_decomposer'),('G.gemma.json','G.VisualAttributeQueries','learnable_query_generation')]:
     if filename != sys.argv[1]:
         continue
     artifact=json.loads((Path('/run')/filename).read_text())
     validate_artifact(artifact,contract)
     provenance=artifact['payload']['reference_versions'][key]
-    integrity=provenance.get('model_integrity',provenance)
-    assert integrity['integrity_verified'] is True
-    assert integrity['local_files_only'] is True
-    assert integrity['model_path'].startswith('/reference/person_a/checkpoint/')
     item=dx_items(artifact['payload'])['Histologic_Type']
     if contract=='D.DxPairs':
-        assert item['DxResultCls']=='ADH', 'MedGemma must extract the explicit synthetic diagnosis'
+        assert provenance['model_used'] is False
+        assert provenance['algorithm']=='lab19-rule-based-v4.0'
+        assert item['DxResultCls']=='ADH', 'Rule decomposer must extract the explicit synthetic diagnosis'
     else:
+        integrity=provenance.get('model_integrity',provenance)
+        assert integrity['integrity_verified'] is True
+        assert integrity['local_files_only'] is True
+        assert integrity['model_path'].startswith('/reference/person_a/checkpoint/')
         assert len(item['visualAttrQueries'])==1
-    print(filename, 'schema and model provenance PASS')
+    print(filename, 'schema and provenance PASS')
 '@
-    Invoke-DockerCheck -Name 'medgemma-provenance' -DockerArgs ($runtimeMounts + @('-c', $check, 'D.medgemma.json'))
+    Invoke-DockerCheck -Name 'rule-provenance' -DockerArgs ($runtimeMounts + @('-c', $check, 'D.rule.json'))
     Invoke-DockerCheck -Name 'gemma-real-g' -DockerArgs ($runtimeMounts + @('-m', 'components.person_a.query_generation', '--input', "$example/D_dx_pairs.valid.json", '--input', '/run/F.reference-smoke.json', '--output', '/run/G.gemma.json', '--config', '/app/components/person_a/configs/query_generation.single_device.json'))
     Invoke-DockerCheck -Name 'gemma-provenance' -DockerArgs ($runtimeMounts + @('-c', $check, 'G.gemma.json'))
     $results.status = 'passed'

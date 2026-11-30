@@ -3,7 +3,7 @@
 All three inputs are synthetic. There are no patient reports or real WSI files;
 the stain path is metadata only and is never opened by these entrypoints.
 
-- `case_list.valid.json`: CGMH case with free-form text that invokes MedGemma.
+- `case_list.valid.json`: CGMH case parsed by the deterministic lab_19 rules.
 - `D_dx_pairs.valid.json`: mapped ADH diagnosis for real Gemma inference.
 - `F_chunks.valid.json`: three ranked synthetic chunks for contract checks.
 
@@ -14,9 +14,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File components/person_a/validate
 ```
 
 The script makes a clean image build, runs Linux unit/CLI tests against an
-isolated copy of the six Person A assets plus two small Person E fixture
-JSONs required by the repository-wide tests, then runs both real model entrypoints
-with `--network none` and `/reference:ro`. It checks schemas and verified model
+isolated copy of the five Person A assets plus two small Person E fixture
+JSONs required by the repository-wide tests, then runs rule-based D and the real
+Gemma entrypoint with `--network none` and `/reference:ro`. It checks schemas and
+verified model
 provenance and writes logs and `acceptance-summary.json` below sibling `run/`.
 `-PrepareModels` downloads missing declared files using the existing authorized
 `HF_TOKEN` in `integration/.env`. Only preparation containers receive that file,

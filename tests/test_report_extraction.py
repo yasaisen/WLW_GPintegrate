@@ -392,7 +392,14 @@ Gross description: Histologic Type: this must not replace the diagnosis.
                     {
                         "case_id": "case-raw-001",
                         "report_id": "report-raw-001",
-                        "report_text": f"1. Histologic Type: {histologic}",
+                        "report_text": (
+                            "Pathologic diagnosis:\n"
+                            "1. Breast, left, core needle biopsy -- Invasive "
+                            "ductal carcinoma.\n"
+                            "Prognostic and predictive factor:\n"
+                            f"1. Histologic Type: {histologic}\n"
+                            "Gross description:\nSynthetic fixture."
+                        ),
                         "wsi_id": "case-raw-001-he",
                         "stain_type": "HE",
                         "wsi_path": "/data/case-raw-001-he.svs",
@@ -428,19 +435,13 @@ Gross description: Histologic Type: this must not replace the diagnosis.
                     REFERENCE_ROOT
                     / "person_a/template_ref/DxStructuredCandidates_integrated.json"
                 ),
-                "report_extraction": {
-                    "enabled": True,
-                    "backend": "regex",
-                    "only_when_missing": True,
-                    "strict_result_classes": True,
-                },
             }
             artifact = build_artifact(case_list, config)
             validate_artifact(artifact, "D.DxPairs")
             case_payload = artifact["payload"]["case_list"][0]
             item = case_payload["structured_report"]["DxItems"]["Histologic_Type"]
             self.assertEqual("IC", item["DxResultCls"])
-            self.assertEqual(histologic, item["DxResultTxt"])
+            self.assertEqual(histologic.rstrip("."), item["DxResultTxt"])
             self.assertEqual(["A"], item["referenceBlock"])
             self.assertEqual(["case-raw-001-he"], item["referenceWSI"])
 

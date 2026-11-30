@@ -18,6 +18,9 @@ research reference content, credentials and patient data are not included.
 
 ## MedGemma 1.5 4B
 
+Legacy metadata only. Report Decompose no longer declares, prepares, loads, or
+invokes MedGemma; its production algorithm is the lab_19 deterministic parser.
+
 - Model: `google/medgemma-1.5-4b-it`.
 - Revision: `91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b`.
 - Source checked 2026-10-24: [official immutable revision API](https://huggingface.co/api/models/google/medgemma-1.5-4b-it/revision/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b).

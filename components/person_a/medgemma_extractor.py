@@ -1,4 +1,7 @@
-"""Optional per-report MedGemma 1.5 backend adapted from Query_Design.
+"""Legacy MedGemma extractor retained outside the production D path.
+
+Report Decompose no longer imports or invokes this module; production D uses
+the deterministic lab_19 rules in ``report_decompose.py``.
 
 Imports are intentionally lazy so the standard-library regex/demo path remains
 lightweight.  A server selecting this backend must provide a compatible

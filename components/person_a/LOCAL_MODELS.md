@@ -7,13 +7,10 @@ weights, or use a token at inference time.
 | Model ID | Pinned revision | Model directory below `reference/person_a/checkpoint/` | Delivery |
 |---|---|---|---|
 | `google/gemma-3-1b-it` | `dcc83ea841ab6100d6b47a070329e1ba4cf78752` | `gemma-3-1b-it/` | Fixed seven-file manifest supplied |
-| `google/medgemma-1.5-4b-it` | `91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b` | `medgemma-1.5-4b-it/` | Fixed fifteen-file manifest supplied; weights external |
 
-The soft-prompt `.pt` remains alongside these directories. The paths above are
-the canonical layout used by both production configs and `external-assets.yaml`.
-Original Hub identities remain `model_name` for Gemma and `model_id` for
-MedGemma, separate from `model_path`; soft-prompt model identity and optional
-revision checks use those identities, never the filesystem directory name.
+The soft-prompt `.pt` remains alongside this directory. The path above is the
+canonical layout used by Query Generation and `external-assets.yaml`. Report
+Decompose is rule-based and has no model dependency.
 
 ## Preparation (before deployment)
 
@@ -37,30 +34,12 @@ is `0925391b778e16eed1025e8c8581905f4c51a62022e49337aef4dcad2056d0b0`.
 Its file sizes/hashes, model ID, and revision are unchanged. No model content
 was used to generate a new runtime baseline.
 
-MedGemma expected metadata is established from the official immutable Hub API
-for revision `91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b`. LFS file size/SHA-256
-comes directly from that revision's official metadata; small files were fetched
-from the same revision and independently checked against its Git blob IDs before
-fixing their SHA-256. This is separate from scanning a deployment's current tree.
-The fifteen-file manifest SHA-256 is
-`9e83fdd3b9b4871002b671af08abde51994de624534c0392922c65af52ccec7f`;
-total bytes are 8,639,646,105. See [MODEL_MANIFEST_SOURCES.md](MODEL_MANIFEST_SOURCES.md).
-
-Download the complete pinned snapshot in an authorized environment, then copy
-only its fifteen declared files to the external model directory (including
-README/license context, tokenizer/processor files and both weight shards).
-HF local download cache metadata belongs under `run/`, not in the model tree.
-A download token may be needed for preparation; runtime does not use one.
-Verify with the command below after materialization. Do not replace expected
-metadata with hashes of arbitrary local files.
-
 The network-enabled preparation CLI uses the shipped expected manifests and
 keeps its download staging/cache under sibling `run/`:
 
 ```powershell
 # Supply an authorized HF_TOKEN in the preparation process environment.
 python -m components.person_a.prepare_local_models --asset gemma-query-generator
-python -m components.person_a.prepare_local_models --asset medgemma-report-extractor
 ```
 
 This command deliberately enables Hub access only for preparation. It never
@@ -89,7 +68,7 @@ non-zero. Contained file symlinks are checked; external or broken symlinks and
 directory symlinks are rejected. External junction targets are also rejected
 by resolved-path containment. Manifest reads are not cached.
 
-Both model loaders run this same check before any `from_pretrained` call, then
+The Query Generation model loader runs this same check before `from_pretrained`, then
 pass only the local directory with `local_files_only=True`. There is no model
 `record_only` bypass and no online-ID fallback. Use read-only mounts so model
 files cannot change between verification and loading.
@@ -105,12 +84,10 @@ Successful model use records `model_id`, `model_revision`, logical `model_path`,
 manifest name/SHA-256, canonical `tree_sha256`, file count/total bytes,
 `integrity_verified: true`, and `local_files_only: true` in:
 
-- D: `payload.reference_versions.medgemma_report_extraction`.
 - G: `payload.reference_versions.learnable_query_generation.model_integrity`.
 
-Model-free routes do not claim model verification. Failure does not produce
-a partial D/G. The D/G schema, ranking policy and inference algorithm are
-unchanged.
+Rule-based D records no model verification. Failure does not produce a partial
+D/G. The D/G schema and Query Generation ranking policy are unchanged.
 
 ## Regression tests
 
@@ -142,10 +119,10 @@ containers have network access and a writable reference mount; the token is
 never passed to inference. Omit the switch when models are already prepared.
 
 The script makes a clean image build, executes root and canonical CLI tests in
-Linux against an isolated writable copy of the six Person A assets and the two
+Linux against an isolated writable copy of the five Person A assets and the two
 small Person E fixture JSONs required by the full repository suite, then invokes
-real MedGemma and Gemma using `/reference:ro`, `--network none`, and no token
-file. It checks schema-valid D/G and verified model provenance. Logs, outputs
+rule-based D and real Gemma using `/reference:ro`, `--network none`, and no token
+file. It checks schema-valid D/G and their provenance. Logs, outputs
 and `acceptance-summary.json` go under sibling `run/output/`. Failure is non-zero
 and is recorded as failed, including missing Docker permission or missing assets.
 
@@ -164,9 +141,3 @@ changed. The harness compares SHA-256 of image Python/config/schema/manifest fil
 with the checkout before running tests, so a stale image fails immediately.
 The default still uses `--no-cache`; cached builds are recorded separately and
 are not reported as a new clean build.
-
-MedGemma tokenization passes `add_special_tokens=False` after applying its chat
-template, as required by the [Transformers chat-template guide](https://huggingface.co/docs/transformers/chat_templating).
-Generation retains the pinned snapshot's EOS list (`1` and `106`) rather than
-overriding it with the tokenizer's single EOS. Report prompts, fixed input/model
-revision, diagnostic mapping and acceptance expectations remain unchanged.
