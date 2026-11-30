@@ -1,0 +1,609 @@
+"""Run the report-decompose -> Person C -> Person E WLW pipeline.
+
+This runner deliberately omits literature retrieval, visual-query generation,
+and Person D.  The current Person E CLI still consumes ``H.MatchedROIs``, so a
+small in-runner compatibility bridge turns Person C's ``E.ROIs`` into an H
+artifact without extracting or matching visual attributes.  Every ROI on a
+diagnostic pair's reference WSI is forwarded to CLEE unchanged.
+"""
+
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+from typing import Any, Mapping
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from components.person_a.reference_data import load_histologic_mapping
+from contracts.metadata import ensure_same_case, single_case
+from contracts.paths import (
+    RUN_ROOT,
+    resolve_person_reference_path,
+    resolve_run_path,
+    sibling_logical_path,
+)
+from contracts.runtime import (
+    load_case_list_input,
+    validate_artifact,
+    write_artifact,
+    write_case_list_input,
+)
+from pipeline import run_pipeline as full_pipeline
+
+
+INPUTS = RUN_ROOT / "input" / "pipeline"
+LOGS = RUN_ROOT / "logs"
+
+PROFILES = {
+    profile: {
+        stage: full_pipeline.PROFILES[profile][stage]
+        for stage in ("report_decompose", "interest_pattern", "clee")
+    }
+    for profile in full_pipeline.PROFILES
+}
+
+HISTOLOGIC_MAPPING_PATH = (
+    "../reference/person_a/template_ref/Histologic_Type_mappingTable.json"
+)
+BRIDGE_PRODUCER = "pipeline/ce-direct-bridge:1.0.0"
+BRIDGE_REASON_SELECTED = "ce_direct_visual_attributes_bypassed"
+BRIDGE_REASON_NONREFERENCE = "stain_not_in_reference_wsi"
+BRIDGE_REASON_NO_PAIR = "no_diagnostic_pair"
+
+
+def _load_profile_configs(profile: str) -> tuple[dict[str, Path], dict[str, dict]]:
+    """Load the three selected configs and reject an unsafe production setup."""
+
+    configs = PROFILES[profile]
+    documents: dict[str, dict] = {}
+    for stage, path in configs.items():
+        if not path.is_file():
+            raise FileNotFoundError(f"{profile} config for {stage} is missing: {path}")
+        document = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(document, dict):
+            raise ValueError(f"{profile} config for {stage} must be a JSON object")
+        documents[stage] = document
+
+    if profile == "production":
+        invalid = []
+        if documents["interest_pattern"].get("mode") != "region_proposal":
+            invalid.append("interest_pattern")
+        if documents["clee"].get("backend", {}).get("mode") != "native":
+            invalid.append("clee")
+        if invalid:
+            raise ValueError(
+                "Production CE profile contains a non-production config for: "
+                + ", ".join(invalid)
+            )
+        _assert_native_clee_ignores_visual_attributes(documents["clee"])
+
+    return configs, documents
+
+
+def _assert_native_clee_ignores_visual_attributes(config: Mapping[str, Any]) -> None:
+    """Fail closed unless the deployed checkpoint was trained with no attrs."""
+
+    raw_checkpoint_dir = config.get("checkpoint_dir")
+    if not isinstance(raw_checkpoint_dir, str) or not raw_checkpoint_dir:
+        raise ValueError("Production CE pipeline requires a CLEE checkpoint_dir")
+    checkpoint_dir = resolve_person_reference_path(
+        "person_e", raw_checkpoint_dir
+    )
+    checkpoint_config_path = checkpoint_dir / "config.json"
+    if not checkpoint_config_path.is_file():
+        raise FileNotFoundError(
+            f"CLEE checkpoint config does not exist: {checkpoint_config_path}"
+        )
+    checkpoint_config = json.loads(
+        checkpoint_config_path.read_text(encoding="utf-8")
+    )
+    if checkpoint_config.get("input_attr") is not False:
+        raise ValueError(
+            "CE-direct requires a CLEE checkpoint with input_attr=false; "
+            f"got {checkpoint_config.get('input_attr')!r} in "
+            f"{checkpoint_config_path}"
+        )
+
+
+def _stain_ids(case: Mapping[str, Any]) -> list[str]:
+    return [
+        str(stain["stain_id"])
+        for block in case["tissue_blocks"]
+        for stain in block["stains"]
+    ]
+
+
+def _normalize_clee_results(
+    records: dict[str, dict[str, Any]],
+    histologic_mapping: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, str]]:
+    """Map Person A's histologic abbreviations to checkpoint label strings."""
+
+    normalizations: list[dict[str, str]] = []
+    record = records.get("Histologic_Type")
+    if record is None:
+        return normalizations
+    source_result = record.get("DxResultCls")
+    if not isinstance(source_result, str):
+        return normalizations
+    mapping_entry = histologic_mapping.get(source_result)
+    if not isinstance(mapping_entry, Mapping):
+        return normalizations
+    target_result = mapping_entry.get("DxResult")
+    if not isinstance(target_result, str) or not target_result:
+        raise ValueError(
+            f"Histologic mapping for {source_result!r} has no usable DxResult"
+        )
+    if target_result == source_result:
+        return normalizations
+    record["DxResultCls"] = target_result
+    normalizations.append(
+        {
+            "DxItem": "Histologic_Type",
+            "dx_pair_id": str(record["dx_pair_id"]),
+            "source_DxResultCls": source_result,
+            "clee_DxResultCls": target_result,
+        }
+    )
+    return normalizations
+
+
+def _bridge_event(
+    *,
+    status: str,
+    reason: str,
+    dx_pair_id: str | None = None,
+) -> dict[str, Any]:
+    event: dict[str, Any] = {
+        # H/I contracts currently require this stage name even though this
+        # runner does not execute Person D or inspect visual attributes.
+        "stage": "visual_attributes_matching_filter",
+        "owner": "pipeline",
+        "artifact_contract": "H.MatchedROIs",
+        "action": "legality_evaluated",
+        "status": status,
+        "selected": status == "selected",
+        "reason": reason,
+        "producer": BRIDGE_PRODUCER,
+    }
+    if dx_pair_id is not None:
+        event["dx_pair_id"] = dx_pair_id
+    return event
+
+
+def build_ce_bridge_artifact(
+    d_artifact: dict[str, Any],
+    e_artifact: dict[str, Any],
+    *,
+    histologic_mapping: Mapping[str, Mapping[str, Any]],
+    mapping_provenance: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Build a contract-compatible H without visual-attribute processing."""
+
+    validate_artifact(d_artifact, "D.DxPairs")
+    validate_artifact(e_artifact, "E.ROIs")
+    case_id = ensure_same_case(d_artifact, e_artifact)
+    d_payload = d_artifact["payload"]
+    e_payload = e_artifact["payload"]
+    if d_payload["data_mode"] != e_payload["data_mode"]:
+        raise ValueError(
+            "D/E data_mode values differ: "
+            f"D={d_payload['data_mode']!r}, E={e_payload['data_mode']!r}"
+        )
+    if d_payload["DxItem_list"] != e_payload["DxItem_list"]:
+        raise ValueError("D/E DxItem_list values do not match")
+
+    d_case = single_case(d_artifact)
+    e_case = single_case(e_artifact)
+    d_stains = _stain_ids(d_case)
+    e_stains = _stain_ids(e_case)
+    if len(e_stains) != len(set(e_stains)):
+        raise ValueError("E contains duplicate stain_id values")
+    if set(d_stains) != set(e_stains):
+        raise ValueError(
+            f"D/E stain_id sets differ: D={sorted(d_stains)}, E={sorted(e_stains)}"
+        )
+
+    case = deepcopy(e_case)
+    case["structured_report"] = deepcopy(d_case["structured_report"])
+    records = case["structured_report"]["DxItems"]
+    dx_pair_ids = [str(record["dx_pair_id"]) for record in records.values()]
+    if len(dx_pair_ids) != len(set(dx_pair_ids)):
+        raise ValueError("D contains duplicate dx_pair_id values")
+
+    known_stains = set(e_stains)
+    for DxItem, record in records.items():
+        unknown = set(record.get("referenceWSI", [])) - known_stains
+        if unknown:
+            raise ValueError(
+                f"{DxItem} referenceWSI names unknown stains: {sorted(unknown)}"
+            )
+
+    normalizations = _normalize_clee_results(records, histologic_mapping)
+    seen_roi_ids: set[str] = set()
+    selected_event_count = 0
+    skipped_event_count = 0
+    for block in case["tissue_blocks"]:
+        for stain in block["stains"]:
+            stain_id = str(stain["stain_id"])
+            for roi in stain["roi_list"]:
+                roi_id = str(roi["roi_id"])
+                if roi_id in seen_roi_ids:
+                    raise ValueError(f"E contains duplicate roi_id {roi_id!r}")
+                seen_roi_ids.add(roi_id)
+
+                if not records:
+                    roi["selection_history"].append(
+                        _bridge_event(
+                            status="skipped",
+                            reason=BRIDGE_REASON_NO_PAIR,
+                        )
+                    )
+                    skipped_event_count += 1
+                    continue
+
+                for record in records.values():
+                    dx_pair_id = str(record["dx_pair_id"])
+                    reference_stains = {
+                        str(value) for value in record.get("referenceWSI", [])
+                    }
+                    is_reference = (
+                        not reference_stains or stain_id in reference_stains
+                    )
+                    roi["selection_history"].append(
+                        _bridge_event(
+                            status="selected" if is_reference else "skipped",
+                            reason=(
+                                BRIDGE_REASON_SELECTED
+                                if is_reference
+                                else BRIDGE_REASON_NONREFERENCE
+                            ),
+                            dx_pair_id=dx_pair_id,
+                        )
+                    )
+                    if is_reference:
+                        selected_event_count += 1
+                    else:
+                        skipped_event_count += 1
+            stain["roi_num"] = len(stain["roi_list"])
+
+    reference_versions = {
+        "visual_attribute_template": {
+            "condition_free": True,
+            "visual_attributes_used": False,
+            "mode": "ce_direct_bypass",
+        },
+        "dx_source": {
+            "artifact_id": d_artifact["artifact_id"],
+            "producer": d_artifact["producer"],
+            "reference_versions": deepcopy(
+                d_payload.get("reference_versions", {})
+            ),
+        },
+        "roi_source": {
+            "artifact_id": e_artifact["artifact_id"],
+            "producer": e_artifact["producer"],
+            "reference_versions": deepcopy(
+                e_payload.get("reference_versions", {})
+            ),
+        },
+        "ce_direct_bridge": {
+            "producer": BRIDGE_PRODUCER,
+            "visual_attribute_extraction": False,
+            "visual_attribute_matching": False,
+            "eligibility_policy": "all_rois_on_dx_pair_reference_wsi",
+            "empty_reference_wsi_policy": "all_person_c_rois",
+            "histologic_mapping": (
+                deepcopy(dict(mapping_provenance))
+                if mapping_provenance is not None
+                else {"loaded": False}
+            ),
+            "DxResultCls_normalizations": normalizations,
+            "roi_count": len(seen_roi_ids),
+            "selected_event_count": selected_event_count,
+            "skipped_event_count": skipped_event_count,
+        },
+    }
+    payload = {
+        "data_mode": d_payload["data_mode"],
+        "DxItem_list": list(d_payload["DxItem_list"]),
+        "reference_versions": reference_versions,
+        "case_list": [case],
+    }
+    artifact = {
+        "contract": "H.MatchedROIs",
+        "schema_version": "2.0",
+        "artifact_id": f"H-ce-direct-{case_id}",
+        "case_id": case_id,
+        "producer": BRIDGE_PRODUCER,
+        "payload": payload,
+    }
+    validate_artifact(artifact, "H.MatchedROIs")
+    return artifact
+
+
+def _read_artifact(path: Path, expected_contract: str) -> dict[str, Any]:
+    artifact = json.loads(path.read_text(encoding="utf-8"))
+    validate_artifact(artifact, expected_contract)
+    return artifact
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run report decomposition, Person C ROI proposal, and Person E CLEE "
+            "without visual-attribute extraction or matching"
+        )
+    )
+    parser.add_argument(
+        "--profile",
+        choices=sorted(PROFILES),
+        default="production",
+        help="production uses native configs; example is contract-test only",
+    )
+    parser.add_argument(
+        "--executor",
+        choices=("docker", "local"),
+        help="default: docker for production, local for example",
+    )
+    parser.add_argument(
+        "--case-list",
+        type=Path,
+        default=INPUTS / "cases.json",
+        help="CaseList input below the sibling run directory",
+    )
+    parser.add_argument(
+        "--artifacts",
+        type=Path,
+        default=RUN_ROOT / "output" / "CEpipeline",
+        help="Output directory below sibling run/",
+    )
+    parser.add_argument(
+        "--case-id",
+        action="append",
+        dest="case_ids",
+        help="Run only this case_id; repeat to select multiple cases",
+    )
+    args = parser.parse_args()
+
+    executor = args.executor or (
+        "docker" if args.profile == "production" else "local"
+    )
+    if args.profile == "production" and executor != "docker":
+        raise ValueError("The production CE profile requires --executor docker")
+
+    configs, _ = _load_profile_configs(args.profile)
+    if args.profile == "production":
+        histologic_mapping, mapping_provenance = load_histologic_mapping(
+            HISTOLOGIC_MAPPING_PATH,
+            integrity_mode="enforce",
+        )
+    else:
+        histologic_mapping, mapping_provenance = {}, None
+
+    case_list_path = resolve_run_path(args.case_list)
+    artifacts = resolve_run_path(args.artifacts)
+    artifacts.mkdir(parents=True, exist_ok=True)
+    source = load_case_list_input(case_list_path)
+
+    requested = set(args.case_ids or [])
+    known = {case["case_id"] for case in source["case_list"]}
+    unknown = requested - known
+    if unknown:
+        raise ValueError(f"Unknown --case-id values: {sorted(unknown)}")
+
+    LOGS.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    log_path = LOGS / f"CEpipeline-{args.profile}-{stamp}.log"
+    completed_cases: list[dict[str, Any]] = []
+    skipped_cases: list[dict[str, Any]] = []
+    execution_records: list[dict[str, Any]] = []
+    bridge_records: list[dict[str, Any]] = []
+    used_directories: set[str] = set()
+
+    with log_path.open("w", encoding="utf-8") as log:
+        log.write(
+            json.dumps(
+                {
+                    "started_utc": datetime.now(timezone.utc).isoformat(),
+                    "pipeline": "ce-direct",
+                    "profile": args.profile,
+                    "executor": executor,
+                    "case_list": sibling_logical_path(case_list_path),
+                    "visual_attributes_used": False,
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+
+        for raw_case in source["case_list"]:
+            case_id = raw_case["case_id"]
+            if requested and case_id not in requested:
+                continue
+            directory_name = full_pipeline._case_directory_name(case_id)
+            if directory_name in used_directories:
+                raise ValueError(
+                    f"Case directory collision after normalization: {case_id!r}"
+                )
+            used_directories.add(directory_name)
+
+            case_artifacts = artifacts / "cases" / directory_name
+            case_input = case_artifacts / "case_input.json"
+            d_path = case_artifacts / "D_dx_pairs.json"
+            e_path = case_artifacts / "E_rois.json"
+            h_path = case_artifacts / "H_ce_direct.json"
+            i_path = case_artifacts / "I_selected_rois.json"
+            external_wsi_mounts = (
+                full_pipeline._external_wsi_mounts(raw_case, case_list_path)
+                if executor == "docker"
+                else []
+            )
+            materialized_source = full_pipeline._materialize_case(
+                source,
+                raw_case,
+                case_list_path,
+                executor=executor,
+            )
+            write_case_list_input(materialized_source, case_input)
+
+            print(f"\n##### case {case_id} #####", flush=True)
+            case_execution: list[dict[str, Any]] = []
+            case_skipped = False
+            for stage, inputs, output in (
+                ("report_decompose", [case_input], d_path),
+                ("interest_pattern", [case_input], e_path),
+            ):
+                try:
+                    record = full_pipeline.run_component(
+                        stage,
+                        inputs,
+                        output,
+                        configs[stage],
+                        executor=executor,
+                        log=log,
+                        external_wsi_mounts=external_wsi_mounts,
+                    )
+                except subprocess.CalledProcessError as exc:
+                    skip_error = full_pipeline._skippable_case_error(stage, exc)
+                    if skip_error is None:
+                        raise
+                    error_type, reason = skip_error
+                    skipped_record = {
+                        "case_id": case_id,
+                        "failed_stage": stage,
+                        "error_type": error_type,
+                        "reason": reason,
+                        "case_input_path": case_input.relative_to(
+                            artifacts
+                        ).as_posix(),
+                        "elapsed_seconds_before_skip": round(
+                            sum(
+                                item["elapsed_seconds"]
+                                for item in case_execution
+                            ),
+                            3,
+                        ),
+                    }
+                    skipped_cases.append(skipped_record)
+                    skip_message = (
+                        f"Skipping case {case_id}: {stage} raised "
+                        f"{error_type}: {reason}"
+                    )
+                    print(f"\n{skip_message}", flush=True)
+                    log.write(skip_message + "\n")
+                    log.flush()
+                    case_skipped = True
+                    break
+                record["case_id"] = case_id
+                case_execution.append(record)
+                execution_records.append(record)
+
+            if case_skipped:
+                continue
+
+            print(
+                "\n=== E.ROIs -> H.MatchedROIs "
+                "(CE direct; visual attributes bypassed) ===",
+                flush=True,
+            )
+            bridge_started = time.monotonic()
+            h_artifact = build_ce_bridge_artifact(
+                _read_artifact(d_path, "D.DxPairs"),
+                _read_artifact(e_path, "E.ROIs"),
+                histologic_mapping=histologic_mapping,
+                mapping_provenance=mapping_provenance,
+            )
+            write_artifact(h_artifact, h_path, "H.MatchedROIs")
+            bridge_record = {
+                "case_id": case_id,
+                "producer": BRIDGE_PRODUCER,
+                "input_artifacts": [
+                    d_path.relative_to(artifacts).as_posix(),
+                    e_path.relative_to(artifacts).as_posix(),
+                ],
+                "output_artifact": h_path.relative_to(artifacts).as_posix(),
+                "visual_attributes_used": False,
+                "elapsed_seconds": round(
+                    time.monotonic() - bridge_started, 3
+                ),
+            }
+            bridge_records.append(bridge_record)
+            log.write(
+                f"case {case_id}: built H.MatchedROIs through "
+                f"{BRIDGE_PRODUCER}; visual attributes bypassed\n"
+            )
+            log.flush()
+
+            clee_record = full_pipeline.run_component(
+                "clee",
+                [d_path, h_path],
+                i_path,
+                configs["clee"],
+                executor=executor,
+                log=log,
+                external_wsi_mounts=external_wsi_mounts,
+            )
+            clee_record["case_id"] = case_id
+            case_execution.append(clee_record)
+            execution_records.append(clee_record)
+
+            completed_cases.append(
+                {
+                    "case_id": case_id,
+                    "case_input_path": case_input.relative_to(
+                        artifacts
+                    ).as_posix(),
+                    "dx_pairs_path": d_path.relative_to(artifacts).as_posix(),
+                    "rois_path": e_path.relative_to(artifacts).as_posix(),
+                    "ce_bridge_path": h_path.relative_to(artifacts).as_posix(),
+                    "selected_rois_path": i_path.relative_to(
+                        artifacts
+                    ).as_posix(),
+                    "elapsed_seconds": round(
+                        sum(
+                            item["elapsed_seconds"]
+                            for item in case_execution
+                        )
+                        + bridge_record["elapsed_seconds"],
+                        3,
+                    ),
+                }
+            )
+
+    run_manifest = {
+        "pipeline": "ce-direct",
+        "profile": args.profile,
+        "executor": executor,
+        "visual_attributes_used": False,
+        "case_list": sibling_logical_path(case_list_path),
+        "log_path": sibling_logical_path(log_path),
+        "completed_cases": completed_cases,
+        "skipped_cases": skipped_cases,
+        "component_executions": execution_records,
+        "compatibility_bridges": bridge_records,
+        "completed_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    run_manifest_path = artifacts / "run_manifest.json"
+    run_manifest_path.write_text(
+        json.dumps(run_manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        f"\nCE pipeline complete: {len(completed_cases)} completed, "
+        f"{len(skipped_cases)} skipped. "
+        f"Run manifest: {run_manifest_path}\nLog: {log_path}"
+    )
+
+
+if __name__ == "__main__":
+    main()
