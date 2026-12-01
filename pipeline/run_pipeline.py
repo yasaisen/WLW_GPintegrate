@@ -329,7 +329,7 @@ def _materialize_case(
     # structured_report. Only the explicit --has-structured-report workflow
     # consumes that field before materialization.
     case.pop("structured_report", None)
-    if executor != "docker":
+    if executor not in {"docker", "sif"}:
         return {"DxItem_list": source["DxItem_list"], "case_list": [case]}
     for block in case["tissue_blocks"]:
         for stain in block["stains"]:
@@ -514,6 +514,37 @@ def _docker_command(
     return command
 
 
+def _sif_command(
+    stage: str,
+    inputs: list[Path],
+    output: Path,
+    config: Path,
+    external_wsi_mounts: list[tuple[Path, str]],
+) -> list[str]:
+    """Build the Singularity / Apptainer command without importing it for Docker runs."""
+
+    from pipeline.run_pipeline_SIF import build_sif_command
+
+    return build_sif_command(
+        stage,
+        inputs,
+        output,
+        config,
+        external_wsi_mounts,
+    )
+
+
+def _executor_artifact(stage: str, executor: str) -> str | None:
+    if executor == "docker":
+        component = COMPONENTS[stage]
+        return os.environ.get(component["image_env"], component["image"])
+    if executor == "sif":
+        from pipeline.run_pipeline_SIF import sif_image_path
+
+        return str(sif_image_path(stage))
+    return None
+
+
 def _local_command(
     stage: str,
     inputs: list[Path],
@@ -585,17 +616,26 @@ def run_component(
     external_wsi_mounts: list[tuple[Path, str]] | None = None,
 ) -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
-    command = (
-        _docker_command(
+    if executor == "docker":
+        command = _docker_command(
             stage,
             inputs,
             output,
             config,
             external_wsi_mounts or [],
         )
-        if executor == "docker"
-        else _local_command(stage, inputs, output, config)
-    )
+    elif executor == "sif":
+        command = _sif_command(
+            stage,
+            inputs,
+            output,
+            config,
+            external_wsi_mounts or [],
+        )
+    elif executor == "local":
+        command = _local_command(stage, inputs, output, config)
+    else:
+        raise ValueError(f"Unsupported executor: {executor!r}")
     print(f"\n=== {COMPONENTS[stage]['module']} ===", flush=True)
     started = time.monotonic()
     _run_logged(command, log)
@@ -604,11 +644,7 @@ def run_component(
         "stage": stage,
         "module": COMPONENTS[stage]["module"],
         "config": config.relative_to(ROOT).as_posix(),
-        "image": (
-            os.environ.get(COMPONENTS[stage]["image_env"], COMPONENTS[stage]["image"])
-            if executor == "docker"
-            else None
-        ),
+        "image": _executor_artifact(stage, executor),
         "elapsed_seconds": elapsed,
     }
 
@@ -624,7 +660,7 @@ def _assert_production_literature(path: Path) -> None:
         )
 
 
-def main() -> None:
+def main(*, default_executor: str | None = None) -> None:
     parser = argparse.ArgumentParser(description="Run the WLW pipeline once per CaseList case")
     parser.add_argument(
         "--profile",
@@ -634,8 +670,11 @@ def main() -> None:
     )
     parser.add_argument(
         "--executor",
-        choices=("docker", "local"),
-        help="default: docker for production, local for example",
+        choices=("docker", "sif", "local"),
+        help=(
+            "default: docker for production, local for example; "
+            "pipeline/run_pipeline_SIF.py defaults to sif"
+        ),
     )
     parser.add_argument(
         "--case-list",
@@ -671,9 +710,13 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    executor = args.executor or ("docker" if args.profile == "production" else "local")
-    if args.profile == "production" and executor != "docker":
-        raise ValueError("The production profile requires --executor docker")
+    executor = args.executor or default_executor or (
+        "docker" if args.profile == "production" else "local"
+    )
+    if args.profile == "production" and executor not in {"docker", "sif"}:
+        raise ValueError(
+            "The production profile requires --executor docker or --executor sif"
+        )
 
     configs = _load_profile_configs(args.profile)
     case_list_path = resolve_run_path(args.case_list)
@@ -736,7 +779,7 @@ def main() -> None:
             selected_rois = case_artifacts / "I_selected_rois.json"
             external_wsi_mounts = (
                 _external_wsi_mounts(raw_case, case_list_path)
-                if executor == "docker"
+                if executor in {"docker", "sif"}
                 else []
             )
             materialized_source = _materialize_case(

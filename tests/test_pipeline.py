@@ -14,7 +14,7 @@ from unittest.mock import patch
 from contracts.metadata import iter_rois
 from contracts.paths import RUN_ROOT
 from contracts.runtime import validate_artifact, validate_case_list_input
-from pipeline import run_pipeline
+from pipeline import run_pipeline, run_pipeline_SIF
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +23,71 @@ FIXTURE = ROOT / "integration/fixtures/input/cases.example.json"
 
 
 class ContractExamplePipelineTest(unittest.TestCase):
+    def test_sif_command_maps_gpu_binds_and_explicit_module(self) -> None:
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            sif_dir = Path(temp_dir) / "sif"
+            sif_dir.mkdir()
+            for _, filename in set(run_pipeline_SIF.SIF_IMAGES.values()):
+                (sif_dir / filename).touch()
+
+            external = Path(temp_dir) / "external-wsi"
+            external.mkdir()
+            config = run_pipeline.PROFILES["production"]["interest_pattern"]
+            input_path = RUN_ROOT / "input/pipeline/case.json"
+            output_path = RUN_ROOT / "output/work/E_rois.json"
+            with patch.dict(
+                os.environ,
+                {"WLW_SIF_DIR": str(sif_dir)},
+                clear=False,
+            ):
+                command = run_pipeline_SIF.build_sif_command(
+                    "interest_pattern",
+                    [input_path],
+                    output_path,
+                    config,
+                    [(external, "/external_wsi/example")],
+                    runtime="true",
+                )
+
+            self.assertEqual("/usr/bin/true", command[0])
+            self.assertIn("--nv", command)
+            self.assertIn("--cleanenv", command)
+            self.assertIn(
+                f"{RUN_ROOT.resolve()}:/run:rw",
+                command,
+            )
+            self.assertIn(
+                f"{external.resolve()}:/external_wsi/example:ro",
+                command,
+            )
+            self.assertEqual(
+                ["python", "-m", "components.person_c.interest_pattern"],
+                command[
+                    command.index(str(sif_dir / "wlw-person-c_0.5.0.sif")) + 1 :
+                    command.index(str(sif_dir / "wlw-person-c_0.5.0.sif")) + 4
+                ],
+            )
+
+    def test_sif_materialization_uses_container_wsi_paths(self) -> None:
+        source = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        raw_case = source["case_list"][0]
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            wsi = Path(temp_dir) / "example.svs"
+            wsi.touch()
+            raw_case["tissue_blocks"][0]["stains"][0]["filepath"] = str(wsi)
+            materialized = run_pipeline._materialize_case(
+                source,
+                raw_case,
+                FIXTURE,
+                executor="sif",
+            )
+        filepath = materialized["case_list"][0]["tissue_blocks"][0]["stains"][0][
+            "filepath"
+        ]
+        self.assertTrue(filepath.startswith("/run/") or filepath.startswith("/external_wsi/"))
+
     def test_default_pipeline_discards_structured_report_without_reading_it(self) -> None:
         source = json.loads(FIXTURE.read_text(encoding="utf-8"))
         raw_case = source["case_list"][0]

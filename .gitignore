@@ -3,3 +3,7 @@ __pycache__/
 integration/artifacts/
 integration/artifacts-local/
 .env
+sif/*.sif
+sif/*.partial
+sif/SHA256SUMS
+sif/BUILD_MANIFEST.tsv
