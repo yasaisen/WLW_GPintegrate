@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import TextIO
+from typing import Any, Mapping, TextIO
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -32,6 +32,7 @@ from contracts.paths import (
     resolve_run_path,
     sibling_logical_path,
 )
+from contracts.metadata import iter_stains
 from contracts.runtime import (
     load_case_list_input,
     validate_artifact,
@@ -207,6 +208,27 @@ def _container_config_path(path: Path) -> str:
     return "/app/" + relative.as_posix()
 
 
+def _validate_production_chunk_counts(documents: dict[str, dict]) -> int:
+    """Return the shared retrieval/generation count, rejecting configuration drift."""
+
+    retrieval = documents["knowledge_retrieval"]["retrieval"]
+    query_backend = documents["query_generation"]["backend"]
+    chunk_counts = {
+        "retrieval.top_k": int(retrieval["top_k"]),
+        "retrieval.candidate_k": int(retrieval["candidate_k"]),
+        "retrieval.min_chunks": int(retrieval["min_chunks"]),
+        "backend.required_chunk_count": int(query_backend["required_chunk_count"]),
+    }
+    if len(set(chunk_counts.values())) != 1:
+        rendered = ", ".join(
+            f"{name}={value}" for name, value in chunk_counts.items()
+        )
+        raise ValueError(
+            "Production retrieval/query chunk counts must match: " + rendered
+        )
+    return next(iter(chunk_counts.values()))
+
+
 def _load_profile_configs(profile: str) -> dict[str, Path]:
     """Validate host-side configs before starting any component container."""
 
@@ -218,6 +240,7 @@ def _load_profile_configs(profile: str) -> dict[str, Path]:
         documents[stage] = json.loads(path.read_text(encoding="utf-8"))
 
     if profile == "production":
+        _validate_production_chunk_counts(documents)
         checks = {
             "knowledge_retrieval": documents["knowledge_retrieval"].get("mode") == "dense",
             "query_generation": (
@@ -336,6 +359,212 @@ def _materialize_case(
             resolved = _resolve_source_wsi(stain["filepath"], case_list_path)
             stain["filepath"], _ = _docker_wsi_location(resolved)
     return {"DxItem_list": source["DxItem_list"], "case_list": [case]}
+
+
+def _load_interest_pattern_settings(config: Path) -> dict[str, Any]:
+    """Load and fully validate Person C settings before considering reuse."""
+
+    from components.person_c.interest_pattern import validate_settings
+
+    document = json.loads(config.read_text(encoding="utf-8"))
+    return validate_settings(document)
+
+
+def _expected_interest_pattern_provenance(
+    settings: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    if settings["mode"] == "example":
+        return None
+    segnet = settings["segnet"]
+    return {
+        "interest_pattern": {
+            "mode": "region_proposal",
+            "segnet": {
+                "checkpoint": deepcopy(segnet["checkpoint"]),
+                "roi_classes": list(segnet["roi_classes"]),
+            },
+            "postprocess_mpp": settings["postprocess_mpp"],
+            "min_object_size": settings["min_object_size"],
+        }
+    }
+
+
+def _interest_pattern_output_is_pristine(
+    artifact: Mapping[str, Any],
+) -> tuple[bool, str]:
+    """Reject E artifacts that have been changed by a downstream stage."""
+
+    producer = artifact["producer"]
+    expected_event = {
+        "stage": "interest_pattern_extraction",
+        "owner": "person_C",
+        "artifact_contract": "E.ROIs",
+        "action": "candidate_generated",
+        "status": "selected",
+        "selected": True,
+        "reason": "interest_pattern_candidate_generated",
+        "producer": producer,
+    }
+    expected_global_index = 0
+    for stain in iter_stains(artifact["payload"]):
+        rois = stain["roi_list"]
+        if stain["roi_num"] != len(rois):
+            return False, f"roi_num mismatch for stain {stain['stain_id']}"
+        if str(stain["stain_type"]).upper() != "HE" and rois:
+            return False, f"non-HE stain {stain['stain_id']} contains ROIs"
+        for expected_local_index, roi in enumerate(rois):
+            if roi["global_idx"] != expected_global_index:
+                return False, f"global_idx mismatch for ROI {roi['roi_id']}"
+            if roi["local_idx"] != expected_local_index:
+                return False, f"local_idx mismatch for ROI {roi['roi_id']}"
+            if any(
+                roi[field] is not None
+                for field in ("DxPair", "visualAttrs", "visualAttrs_info")
+            ):
+                return False, f"ROI {roi['roi_id']} contains downstream annotations"
+            if "pseudo_DxPair" in roi:
+                return False, f"ROI {roi['roi_id']} contains CLEE annotations"
+            if roi["selection_history"] != [expected_event]:
+                return False, f"ROI {roi['roi_id']} selection history is not pristine"
+            expected_global_index += 1
+    return True, "pristine"
+
+
+def _reconstruct_interest_pattern_input(artifact: Mapping[str, Any]) -> dict[str, Any]:
+    cases = deepcopy(artifact["payload"]["case_list"])
+    reconstructed = {
+        "DxItem_list": deepcopy(artifact["payload"]["DxItem_list"]),
+        "case_list": cases,
+    }
+    for stain in iter_stains(reconstructed):
+        stain.pop("roi_num", None)
+        stain.pop("roi_list", None)
+    return reconstructed
+
+
+def _validated_interest_pattern_cache(
+    output: Path,
+    materialized_source: Mapping[str, Any],
+    raw_case: Mapping[str, Any],
+    case_list_path: Path,
+    settings: Mapping[str, Any],
+) -> tuple[dict[str, Any] | None, str]:
+    """Return reusable E.ROIs metadata, or a human-readable miss reason."""
+
+    if not output.is_file():
+        return None, "E.ROIs does not exist"
+
+    try:
+        before = output.stat()
+        artifact_bytes = output.read_bytes()
+        after = output.stat()
+        if (
+            before.st_ino != after.st_ino
+            or before.st_size != after.st_size
+            or before.st_mtime_ns != after.st_mtime_ns
+        ):
+            return None, "E.ROIs changed while it was being checked"
+        artifact = json.loads(artifact_bytes)
+        validate_artifact(artifact, "E.ROIs")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        return None, f"E.ROIs is unreadable or invalid: {exc}"
+
+    case_id = materialized_source["case_list"][0]["case_id"]
+    if artifact["case_id"] != case_id:
+        return None, f"case_id differs ({artifact['case_id']!r} != {case_id!r})"
+    if artifact["artifact_id"] != f"E-{case_id}":
+        return None, "artifact_id is not the Person C value"
+    if artifact["producer"] != settings["component_version"]:
+        return None, "Person C component_version differs"
+    if artifact["payload"].get("data_mode") != "inference":
+        return None, "data_mode is not inference"
+
+    expected_provenance = _expected_interest_pattern_provenance(settings)
+    if expected_provenance is None:
+        if "reference_versions" in artifact["payload"]:
+            return None, "example-mode provenance differs"
+    elif artifact["payload"].get("reference_versions") != expected_provenance:
+        return None, "Person C model or ROI settings differ"
+
+    if _reconstruct_interest_pattern_input(artifact) != materialized_source:
+        return None, "materialized CaseList input differs"
+
+    pristine, reason = _interest_pattern_output_is_pristine(artifact)
+    if not pristine:
+        return None, reason
+
+    if settings["mode"] == "region_proposal":
+        figures = settings["figures"]
+        if any(figures[stage] for stage in ("tissue", "epithelium", "boxes")):
+            return None, "Person C figure output is enabled"
+        for block in raw_case["tissue_blocks"]:
+            for stain in block["stains"]:
+                if str(stain["stain_type"]).upper() != "HE":
+                    continue
+                try:
+                    source_wsi = _resolve_source_wsi(
+                        stain["filepath"], case_list_path
+                    )
+                    wsi_mtime_ns = source_wsi.stat().st_mtime_ns
+                except (OSError, ValueError) as exc:
+                    return None, f"source WSI cannot be verified: {exc}"
+                if wsi_mtime_ns > after.st_mtime_ns:
+                    return None, f"source WSI is newer: {source_wsi}"
+
+    return {
+        "artifact": artifact,
+        "sha256": sha256(artifact_bytes).hexdigest(),
+    }, "validated"
+
+
+def reuse_interest_pattern_artifact(
+    output: Path,
+    materialized_source: Mapping[str, Any],
+    raw_case: Mapping[str, Any],
+    case_list_path: Path,
+    config: Path,
+    settings: Mapping[str, Any],
+    *,
+    log: TextIO,
+) -> dict[str, Any] | None:
+    """Build a manifest execution record when an existing E can be reused."""
+
+    started = time.monotonic()
+    cached, reason = _validated_interest_pattern_cache(
+        output,
+        materialized_source,
+        raw_case,
+        case_list_path,
+        settings,
+    )
+    case_id = materialized_source["case_list"][0]["case_id"]
+    if cached is None:
+        message = (
+            f"case {case_id}: existing E.ROIs not reused ({reason}); "
+            "running Person C"
+        )
+        print(message, flush=True)
+        log.write(message + "\n")
+        log.flush()
+        return None
+
+    elapsed = round(time.monotonic() - started, 3)
+    message = f"case {case_id}: reused validated E.ROIs at {output}"
+    print(f"\n=== {COMPONENTS['interest_pattern']['module']} (reused) ===", flush=True)
+    print(message, flush=True)
+    log.write(message + "\n")
+    log.flush()
+    return {
+        "stage": "interest_pattern",
+        "module": COMPONENTS["interest_pattern"]["module"],
+        "config": config.relative_to(ROOT).as_posix(),
+        "image": None,
+        "elapsed_seconds": elapsed,
+        "execution_status": "reused_existing_artifact",
+        "artifact_path": sibling_logical_path(output),
+        "artifact_sha256": cached["sha256"],
+        "producer": cached["artifact"]["producer"],
+    }
 
 
 def _reference_wsi_ids(record: dict, case: dict) -> list[str]:
@@ -646,6 +875,7 @@ def run_component(
         "config": config.relative_to(ROOT).as_posix(),
         "image": _executor_artifact(stage, executor),
         "elapsed_seconds": elapsed,
+        "execution_status": "executed",
     }
 
 
@@ -708,6 +938,11 @@ def main(*, default_executor: str | None = None) -> None:
             "structured_report.DxItems"
         ),
     )
+    parser.add_argument(
+        "--force-interest-pattern",
+        action="store_true",
+        help="ignore an existing E_rois.json and rerun Person C",
+    )
     args = parser.parse_args()
 
     executor = args.executor or default_executor or (
@@ -719,6 +954,9 @@ def main(*, default_executor: str | None = None) -> None:
         )
 
     configs = _load_profile_configs(args.profile)
+    interest_pattern_settings = _load_interest_pattern_settings(
+        configs["interest_pattern"]
+    )
     case_list_path = resolve_run_path(args.case_list)
     literature = resolve_run_path(args.literature)
     artifacts = resolve_run_path(args.artifacts)
@@ -755,6 +993,7 @@ def main(*, default_executor: str | None = None) -> None:
                     "case_list": sibling_logical_path(case_list_path),
                     "literature": sibling_logical_path(literature),
                     "has_structured_report": args.has_structured_report,
+                    "force_interest_pattern": args.force_interest_pattern,
                 },
                 ensure_ascii=False,
             )
@@ -827,16 +1066,37 @@ def main(*, default_executor: str | None = None) -> None:
             case_execution = []
             case_skipped = False
             for stage, inputs, output in stages:
+                record = None
+                if stage == "interest_pattern":
+                    if args.force_interest_pattern:
+                        message = (
+                            f"case {case_id}: --force-interest-pattern set; "
+                            "running Person C"
+                        )
+                        print(message, flush=True)
+                        log.write(message + "\n")
+                        log.flush()
+                    else:
+                        record = reuse_interest_pattern_artifact(
+                            output,
+                            materialized_source,
+                            raw_case,
+                            case_list_path,
+                            configs[stage],
+                            interest_pattern_settings,
+                            log=log,
+                        )
                 try:
-                    record = run_component(
-                        stage,
-                        inputs,
-                        output,
-                        configs[stage],
-                        executor=executor,
-                        log=log,
-                        external_wsi_mounts=external_wsi_mounts,
-                    )
+                    if record is None:
+                        record = run_component(
+                            stage,
+                            inputs,
+                            output,
+                            configs[stage],
+                            executor=executor,
+                            log=log,
+                            external_wsi_mounts=external_wsi_mounts,
+                        )
                 except subprocess.CalledProcessError as exc:
                     skip_error = _skippable_case_error(stage, exc)
                     if skip_error is None:
@@ -890,6 +1150,7 @@ def main(*, default_executor: str | None = None) -> None:
         "profile": args.profile,
         "executor": executor,
         "has_structured_report": args.has_structured_report,
+        "force_interest_pattern": args.force_interest_pattern,
         "case_list": sibling_logical_path(case_list_path),
         "literature_artifact": sibling_logical_path(literature),
         "log_path": sibling_logical_path(log_path),

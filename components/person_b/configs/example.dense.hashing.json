@@ -15,9 +15,9 @@
     "dx_items": [
       "Histologic_Type"
     ],
-    "top_k": 3,
-    "candidate_k": 3,
-    "min_chunks": 3,
+    "top_k": 5,
+    "candidate_k": 5,
+    "min_chunks": 5,
     "queries": {
       "UDH": "the Histopathology, Cytology, and Essential diagnostic criteria of Usual Ductal Hyperplasia (UDH)",
       "ADH": "the Histopathology, Cytology, and Essential diagnostic criteria of Atypical ductal hyperplasia (ADH)",

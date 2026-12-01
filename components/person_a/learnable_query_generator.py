@@ -221,7 +221,7 @@ class LearnableSoftPromptGenerator:
             for leaf_path in _flatten(self.attribute_template)
         }
         self.template_provenance = deepcopy(template_provenance)
-        self.required_chunk_count = int(config.get("required_chunk_count", 3))
+        self.required_chunk_count = int(config.get("required_chunk_count", 5))
         self.asset_integrity = str(config.get("asset_integrity", "enforce"))
         self.max_input_len = int(config.get("max_input_len", 8192))
         self.max_new_tokens = int(config.get("max_new_tokens", 768))

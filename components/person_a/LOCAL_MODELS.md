@@ -126,7 +126,7 @@ file. It checks schema-valid D/G and their provenance. Logs, outputs
 and `acceptance-summary.json` go under sibling `run/output/`. Failure is non-zero
 and is recorded as failed, including missing Docker permission or missing assets.
 
-The model smoke test uses a synthetic case and three ADH chunks from the mounted,
+The model smoke test uses a synthetic case and five ADH chunks from the mounted,
 SHA-verified reference vocabulary. Restricted source text is written only to
 `run/`; it is never committed. F uses explicitly synthetic retrieval metadata and
 whitespace token counts. This establishes model execution, not retrieval quality

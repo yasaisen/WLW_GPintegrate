@@ -31,7 +31,13 @@ DISEASES = {
     "FEA": "Columnar cell lesions, including flat epithelial atypia",
     "IC": "Invasive breast carcinoma of no special type",
 }
-SECTIONS = ["Histopathology", "Cytology", "Essential and desirable diagnostic criteria"]
+SECTIONS = [
+    "Histopathology",
+    "Cytology",
+    "Essential and desirable diagnostic criteria",
+    "Definition",
+    "Localization",
+]
 
 CONFIG = {
     "component_version": "person-b/test:0",
@@ -40,9 +46,9 @@ CONFIG = {
     "embedding": {"provider": "hashing", "dimension": 256, "max_tokens": 512, "query_max_tokens": 128},
     "retrieval": {
         "dx_items": ["Histologic_Type"],
-        "top_k": 3,
-        "candidate_k": 3,
-        "min_chunks": 3,
+        "top_k": 5,
+        "candidate_k": 5,
+        "min_chunks": 5,
         "queries": {
             "UDH": "the Histopathology, Cytology, and Essential diagnostic criteria of Usual Ductal Hyperplasia (UDH)",
             "IC": "the Histopathology, Cytology, and Essential diagnostic criteria of Invasive breast carcinoma of no special type (IBC-NST)",
@@ -190,12 +196,12 @@ class DenseRetrievalTests(_Base):
 
     def test_f_satisfies_what_person_a_requires(self) -> None:
         chunks = self._artifact("IC")["payload"]["chunks"]
-        # Only Histologic_Type is retrieved, with the three chunks 甲's soft prompt needs.
-        self.assertEqual(3, len(chunks))
+        # Only Histologic_Type is retrieved, with the five configured chunks.
+        self.assertEqual(5, len(chunks))
         self.assertEqual({"case-x-dx-001"}, {c["dx_pair_id"] for c in chunks})
-        self.assertEqual(3, len({c["section_id"] for c in chunks}))
-        self.assertEqual([1, 2, 3], [c["retrieval_rank"] for c in chunks])
-        self.assertEqual([1, 2, 3], [c["dense_rank"] for c in chunks])
+        self.assertEqual(5, len({c["section_id"] for c in chunks}))
+        self.assertEqual([1, 2, 3, 4, 5], [c["retrieval_rank"] for c in chunks])
+        self.assertEqual([1, 2, 3, 4, 5], [c["dense_rank"] for c in chunks])
         scores = [c["dense_score"] for c in chunks]
         self.assertEqual(sorted(scores, reverse=True), scores)
         self.assertTrue(all(c["sparse_score"] is None and c["sparse_rank"] is None for c in chunks))

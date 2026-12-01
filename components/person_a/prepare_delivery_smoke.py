@@ -26,12 +26,12 @@ def main() -> None:
     integrity = verify_external_asset(source)
     document = json.loads(source.read_text(encoding="utf-8"))
     evidence = document.get("evidence")
-    if not isinstance(evidence, list) or len(evidence) != 3:
-        raise ValueError("Local model smoke requires exactly three evidence entries")
+    if not isinstance(evidence, list) or len(evidence) != 5:
+        raise ValueError("Local model smoke requires exactly five evidence entries")
     fixture = Path(__file__).parent / "examples/local_model_delivery/F_chunks.valid.json"
     artifact = json.loads(fixture.read_text(encoding="utf-8"))
     artifact["producer"] = "person-a/local-model-delivery-smoke:0.10.0"
-    for chunk, entry in zip(artifact["payload"]["chunks"], evidence):
+    for chunk, entry in zip(artifact["payload"]["chunks"], evidence, strict=True):
         text = str(entry.get("text", "")).strip()
         if not text:
             raise ValueError("Local model smoke evidence text must not be empty")
@@ -50,7 +50,7 @@ def main() -> None:
     output = resolve_run_path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
-    print("Prepared schema-valid smoke F with three condition-free ADH chunks")
+    print("Prepared schema-valid smoke F with five condition-free ADH chunks")
 
 
 if __name__ == "__main__":

@@ -18,8 +18,8 @@ assets:
     expected_mount_path: /reference/person_a/template_ref/visual_attribute_template_v1.2.1.json
     note: Condition-free inference schema; subtype conditions are generated at runtime.
   - name: query-generation-smoke-evidence
-    revision: condition-free-adh-smoke-2026-11
-    sha256: 5ec8570e07e9efcd877c3312e08194cae1b39bedd5c063360e92265d0fc7dd89
+    revision: condition-free-adh-five-chunk-smoke-2026-12
+    sha256: 0453b1cf1e3386e71123d97ba917851f778109d61ec925dceae20dcdf1627093
     license: internal-research-use
     expected_mount_path: /reference/person_a/template_ref/query_generation_smoke_evidence.json
   - name: learnable-query-soft-prompt

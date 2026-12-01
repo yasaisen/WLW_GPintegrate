@@ -40,7 +40,7 @@ class FakeLearnableGenerator:
                 "source_name": "visual_attribute_template.json",
                 "sha256": "def456",
             },
-            "required_chunk_count": 3,
+            "required_chunk_count": 5,
         }
 
     def generate(self, dx_text: str, chunks: list[dict]) -> dict:
@@ -123,7 +123,7 @@ def _d_artifact() -> dict:
     }
 
 
-def _f_artifact(count: int = 3) -> dict:
+def _f_artifact(count: int = 5) -> dict:
     chunks = []
     for index in range(count):
         chunks.append(
@@ -208,7 +208,7 @@ class LearnableQueryGenerationTest(unittest.TestCase):
             ):
                 generate_artifact(_d_artifact(), _f_artifact(count=1), config)
 
-    def test_learnable_backend_produces_valid_g_and_uses_three_chunks(self) -> None:
+    def test_learnable_backend_produces_valid_g_and_uses_five_chunks(self) -> None:
         with tempfile.TemporaryDirectory(dir=PERSON_A_REFERENCE) as temp_dir:
             config = {
                 "component_version": "person-a/query-generation:0.7.0",
@@ -216,11 +216,11 @@ class LearnableQueryGenerationTest(unittest.TestCase):
                 **_write_references(Path(temp_dir)),
                 "backend": {
                     "mode": "learnable_soft_prompt",
-                    "required_chunk_count": 3,
+                    "required_chunk_count": 5,
                 },
             }
             generator = FakeLearnableGenerator()
-            chunks = _f_artifact(count=5)
+            chunks = _f_artifact(count=7)
             chunks["payload"]["chunks"].reverse()
             artifact = generate_artifact(
                 _d_artifact(), chunks, config, generator=generator
@@ -235,6 +235,8 @@ class LearnableQueryGenerationTest(unittest.TestCase):
                         "case-001-chunk-001",
                         "case-001-chunk-002",
                         "case-001-chunk-003",
+                        "case-001-chunk-004",
+                        "case-001-chunk-005",
                     ],
                 )
             ],
@@ -273,6 +275,8 @@ class LearnableQueryGenerationTest(unittest.TestCase):
                 {"chunk_id": "case-001-chunk-001", "retrieval_rank": 1},
                 {"chunk_id": "case-001-chunk-002", "retrieval_rank": 2},
                 {"chunk_id": "case-001-chunk-003", "retrieval_rank": 3},
+                {"chunk_id": "case-001-chunk-004", "retrieval_rank": 4},
+                {"chunk_id": "case-001-chunk-005", "retrieval_rank": 5},
             ],
             selection["selected_chunks_by_dx_pair"]["case-001-dx-001"],
         )
@@ -321,7 +325,7 @@ class LearnableQueryGenerationTest(unittest.TestCase):
                 **_write_references(Path(temp_dir)),
                 "backend": {
                     "mode": "learnable_soft_prompt",
-                    "required_chunk_count": 3,
+                    "required_chunk_count": 5,
                     "retry_with_canonical_dx": True,
                 },
             }
@@ -355,7 +359,7 @@ class LearnableQueryGenerationTest(unittest.TestCase):
             provenance["generation_attempts"][0]["error"],
         )
 
-    def test_learnable_backend_fails_when_f_has_fewer_than_three_chunks(self) -> None:
+    def test_learnable_backend_fails_when_f_has_fewer_than_five_chunks(self) -> None:
         with tempfile.TemporaryDirectory(dir=PERSON_A_REFERENCE) as temp_dir:
             config = {
                 "component_version": "person-a/query-generation:0.7.0",
@@ -363,13 +367,13 @@ class LearnableQueryGenerationTest(unittest.TestCase):
                 **_write_references(Path(temp_dir)),
                 "backend": {
                     "mode": "learnable_soft_prompt",
-                    "required_chunk_count": 3,
+                    "required_chunk_count": 5,
                 },
             }
-            with self.assertRaisesRegex(ValueError, "requires 3"):
+            with self.assertRaisesRegex(ValueError, "requires 5"):
                 generate_artifact(
                     _d_artifact(),
-                    _f_artifact(count=1),
+                    _f_artifact(count=4),
                     config,
                     generator=FakeLearnableGenerator(),
                 )
@@ -382,7 +386,7 @@ class LearnableQueryGenerationTest(unittest.TestCase):
                 **_write_references(Path(temp_dir)),
                 "backend": {
                     "mode": "learnable_soft_prompt",
-                    "required_chunk_count": 3,
+                    "required_chunk_count": 5,
                 },
             }
 
@@ -649,7 +653,7 @@ class LearnableQueryGenerationTest(unittest.TestCase):
                 **_write_references(Path(temp_dir)),
                 "backend": {
                     "mode": "learnable_soft_prompt",
-                    "required_chunk_count": 3,
+                    "required_chunk_count": 5,
                 },
             }
             artifact = generate_artifact(

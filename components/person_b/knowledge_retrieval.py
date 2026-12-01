@@ -97,7 +97,7 @@ def _retrieval_settings(config: dict[str, Any]) -> dict[str, Any]:
     retrieval = config["retrieval"]
     top_k = int(retrieval["top_k"])
     candidate_k = int(retrieval.get("candidate_k", top_k))
-    min_chunks = int(retrieval.get("min_chunks", 3))
+    min_chunks = int(retrieval.get("min_chunks", 5))
     if candidate_k < top_k:
         raise ValueError(f"retrieval.candidate_k ({candidate_k}) must be >= top_k ({top_k})")
     if top_k < min_chunks:

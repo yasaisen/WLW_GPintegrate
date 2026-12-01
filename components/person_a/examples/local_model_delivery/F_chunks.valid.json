@@ -81,6 +81,56 @@
         "dense_rank": null,
         "sparse_score": 1.0,
         "sparse_rank": 3
+      },
+      {
+        "chunk_id": "case-001-chunk-004",
+        "dx_pair_id": "case-001-dx-001",
+        "literature_id": "literature-001",
+        "section_id": "section-004",
+        "source_idx": 0,
+        "section_idx": 3,
+        "title_list": [
+          "Breast",
+          "ADH",
+          null,
+          null
+        ],
+        "literature_title": "Deidentified reference",
+        "section_title": "Histopathology",
+        "source_href": null,
+        "text": "Reference evidence 4",
+        "retrieval_rank": 4,
+        "relevance_score": 1.0,
+        "indexed_token_count": 3,
+        "dense_score": null,
+        "dense_rank": null,
+        "sparse_score": 1.0,
+        "sparse_rank": 4
+      },
+      {
+        "chunk_id": "case-001-chunk-005",
+        "dx_pair_id": "case-001-dx-001",
+        "literature_id": "literature-001",
+        "section_id": "section-005",
+        "source_idx": 0,
+        "section_idx": 4,
+        "title_list": [
+          "Breast",
+          "ADH",
+          null,
+          null
+        ],
+        "literature_title": "Deidentified reference",
+        "section_title": "Histopathology",
+        "source_href": null,
+        "text": "Reference evidence 5",
+        "retrieval_rank": 5,
+        "relevance_score": 1.0,
+        "indexed_token_count": 3,
+        "dense_score": null,
+        "dense_rank": null,
+        "sparse_score": 1.0,
+        "sparse_rank": 5
       }
     ],
     "knowledge_base": {
@@ -94,8 +144,8 @@
       "max_tokens": 256,
       "query_max_tokens": 128,
       "retrieval_mode": "sparse",
-      "top_k": 3,
-      "candidate_k": 3,
+      "top_k": 5,
+      "candidate_k": 5,
       "hybrid_weights": {
         "dense": 0.0,
         "sparse": 1.0

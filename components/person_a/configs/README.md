@@ -21,6 +21,11 @@
   placing the whole model on one GPU. Used by the reproducible delivery smoke
   test; sufficient free VRAM is required. It keeps dtype `auto`.
 
+All learnable profiles select five F chunks by ascending retrieval rank. The
+delivered checkpoint was originally integrated with three chunks and does not
+record a chunk count in its metadata, so five-chunk reuse is experimental and
+requires output-quality evaluation beyond schema validation.
+
 Production configs set `asset_integrity` to `enforce`. Every canonical
 reference/checkpoint path must be declared in `external-assets.yaml`, and the
 runtime fails before inference when its SHA-256 differs. `record_only` is

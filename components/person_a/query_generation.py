@@ -277,7 +277,7 @@ def generate_artifact(
         used_chunks = chunks
         if mapping_entry is not None:
             required_chunk_count = int(
-                backend_config.get("required_chunk_count", 3)
+                backend_config.get("required_chunk_count", 5)
             )
             if len(chunks) < required_chunk_count:
                 raise ValueError(

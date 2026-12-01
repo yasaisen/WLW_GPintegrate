@@ -35,7 +35,10 @@ class PersonAExampleTests(unittest.TestCase):
         validate_artifact(f_artifact, "F.Chunks")
         self.assertEqual(d_artifact["case_id"], f_artifact["case_id"])
         self.assertEqual(source["case_list"][0]["case_id"], d_artifact["case_id"])
-        self.assertEqual([1, 2, 3], [c["retrieval_rank"] for c in f_artifact["payload"]["chunks"]])
+        self.assertEqual(
+            [1, 2, 3, 4, 5],
+            [c["retrieval_rank"] for c in f_artifact["payload"]["chunks"]],
+        )
 
     def test_report_decompose_canonical_example(self) -> None:
         directory = ROOT / "examples/report_decompose"

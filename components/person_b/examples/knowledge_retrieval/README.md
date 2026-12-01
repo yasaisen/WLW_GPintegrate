@@ -20,9 +20,11 @@ knowledge base of this example has no model directory, its `embedding_model_path
 
 ## Expected result
 
-Three chunks for `example-case-dx-001`, all from "Invasive breast carcinoma of no special type",
-ranks 1..3: Essential criteria (0.7329), Histopathology (0.6792), Cytology (0.5887). The sections
-that are literal `"None"` are never retrieved; the index has 15 documents (5 diseases x 3 sections).
+Five chunks for `example-case-example-dx-001`, with ranks 1..5. The first three come from
+"Invasive breast carcinoma of no special type": Essential criteria (0.7329), Histopathology
+(0.6792), and Cytology (0.5887). The unrestricted synthetic ranking also returns two
+lower-scoring neighbouring-disease sections. Sections that are literal `"None"` are never
+retrieved; the index has 15 documents (5 diseases x 3 sections).
 
 Ordering and tie-break rules are fixed: best cosine first, equal scores keep corpus order
 (`source_idx`, `section_idx`).

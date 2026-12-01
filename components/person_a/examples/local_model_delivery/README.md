@@ -5,7 +5,7 @@ the stain path is metadata only and is never opened by these entrypoints.
 
 - `case_list.valid.json`: CGMH case parsed by the deterministic lab_19 rules.
 - `D_dx_pairs.valid.json`: mapped ADH diagnosis for real Gemma inference.
-- `F_chunks.valid.json`: three ranked synthetic chunks for contract checks.
+- `F_chunks.valid.json`: five ranked synthetic chunks for contract checks.
 
 From the repository root, Windows PowerShell users can run:
 
@@ -23,7 +23,7 @@ provenance and writes logs and `acceptance-summary.json` below sibling `run/`.
 `HF_TOKEN` in `integration/.env`. Only preparation containers receive that file,
 network access and a writable reference mount. Omit the switch to require
 already prepared models. No token file is loaded by inference.
-For actual model execution the script builds a smoke F from three ADH chunks
+For actual model execution the script builds a smoke F from five ADH chunks
 in the mounted, SHA-verified reference vocabulary. That restricted text stays
 under `run/`, never in Git or the image. Its retrieval metadata is explicitly
 synthetic, with whitespace token counts; this smoke test does not measure

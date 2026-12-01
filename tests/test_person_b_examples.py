@@ -118,13 +118,13 @@ class KnowledgeRetrievalExampleTests(unittest.TestCase):
             self.assertAlmostEqual(want.pop("relevance_score"), got.pop("relevance_score"), places=3)
             self.assertEqual(want, got)  # same sections, same order, same ranks
 
-    def test_expected_f_has_the_three_chunks_person_a_needs(self) -> None:
+    def test_expected_f_has_the_five_chunks_person_a_needs(self) -> None:
         expected = _load(RETRIEVAL / "F_chunks.expected.json")
         chunks = expected["payload"]["chunks"]
-        self.assertEqual([1, 2, 3], [c["retrieval_rank"] for c in chunks])
+        self.assertEqual([1, 2, 3, 4, 5], [c["retrieval_rank"] for c in chunks])
         self.assertEqual(
             {"Invasive breast carcinoma of no special type"},
-            {c["literature_title"] for c in chunks},
+            {c["literature_title"] for c in chunks[:3]},
         )
 
 

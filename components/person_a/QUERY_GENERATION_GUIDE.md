@@ -15,7 +15,11 @@ D and F must share `case_id`. F chunks are joined to a diagnosis by
 
 - `example`: deterministic public contract fixture.
 - `learnable_soft_prompt`: run Gemma with the mounted Stage 2 `.pt`; use exactly
-  three F chunks for each mapped Histologic Type.
+  five F chunks for each mapped Histologic Type.
+
+The delivered checkpoint does not encode a chunk-count field and was originally
+integrated under a three-chunk assumption. Reusing it with the current five-chunk
+profile is an experimental inference setting, not evidence of five-chunk training.
 
 The learned backend emits every canonical visual option with one condition:
 `Must_True`, `Must_False`, `High_Possibly_True`, `Low_Possibly_True`,
@@ -34,7 +38,7 @@ status, response hashes, input strategies, missing/unexpected/wrong-type paths,
 invalid values, and filled condition paths are recorded under
 `reference_versions.learnable_query_generation.generation_attempts`.
 This is a model retry. There is no condition-reference fallback.
-The local-delivery smoke uses three condition-free ADH evidence texts from a
+The local-delivery smoke uses five condition-free ADH evidence texts from a
 dedicated smoke asset to check execution, not retrieval/generalization quality.
 
 ## Required external files
@@ -61,7 +65,7 @@ See [LOCAL_MODELS.md](LOCAL_MODELS.md) for the exact preparation policy.
 Person B only needs to provide schema-valid F chunks containing `dx_pair_id`,
 `chunk_id`, and non-empty `text`. Person A does not import Person B code.
 Chunks for each DxPair are ordered by ascending `retrieval_rank`; the learned
-backend uses the configured top N (currently three). Duplicate `chunk_id`,
+backend uses the configured top N (currently five). Duplicate `chunk_id`,
 duplicate rank within one DxPair, or a chunk whose `dx_pair_id` is absent from
 D is rejected. G records the selected IDs and ranks in provenance.
 
@@ -105,7 +109,7 @@ CPU offload and overhead; hardware minima remain unverified.
 
 - Local model files match the fixed tree manifest before any Transformers load.
 - D and F pass their schemas and share `case_id`.
-- Each mapped Histologic Type has at least three matching F chunks.
+- Each mapped Histologic Type has at least five matching F chunks.
 - F has unique chunk IDs and unique retrieval ranks per DxPair, with no foreign
   `dx_pair_id` values.
 - Query `dx_pair_id` and `chunk_ids` identify the actual inputs used.

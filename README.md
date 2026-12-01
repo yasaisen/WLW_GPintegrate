@@ -80,6 +80,23 @@ run/output/pipeline/
 完整 stdout/stderr 會另存於 `run/logs/pipeline-production-<timestamp>.log`。`run_manifest.json` 記錄
 完成案例、每個 stage 使用的 config、Docker image 與執行時間，是確認一次正式 run 是否完整的第一個入口。
 
+每次執行時，runner 會先檢查同一輸出位置
+`<artifacts>/cases/<case_id>/E_rois.json`。只有檔案通過 `E.ROIs` schema、仍是未經下游修改的
+Person C 輸出、案例輸入與目前 materialized CaseList 完全相同、Person C 版本及 ROI 模型參數相同，且原始
+H&E WSI 不比 E 新時，才會略過 WSI Interest Pattern Extraction 並直接重用。驗證失敗或無法確認時會在
+log 記錄原因並正常重跑 Person C；其他 stages 仍照常執行。`run_manifest.json` 中的該 stage 會以
+`execution_status: "reused_existing_artifact"` 標示，並記錄 E 的路徑、SHA-256 與 producer。
+
+這套行為同時適用於 `run_pipeline.py`、`run_CDEpipeline.py`、`run_CEpipeline.py`；
+`run_pipeline_SIF.py` 透過主 runner 也會套用。若要忽略現有 E 並強制重新擷取：
+
+```bash
+python pipeline/run_pipeline.py --force-interest-pattern
+```
+
+此檢查使用 WSI 路徑與修改時間，不會為大型 WSI 額外計算完整 SHA-256；若檔案內容被替換但刻意保留舊的
+修改時間，runner 無法只靠現有 E provenance 偵測。
+
 只執行指定案例時，可重複使用 `--case-id`：
 
 ```bash
@@ -142,7 +159,8 @@ Person B 負責兩件事：
 - `components.person_b.knowledge_retrieval`：依 D 的診斷項目進行 dense retrieval，產生 `F.Chunks`。
 
 目前 production 使用 `reference/person_b/rag_database`、固定的 knowledge base 與 MedEmbed embedding
-model；每個有支援的診斷項目取 top-3 chunks，交給 Person A 的 soft-prompt 模型。
+model；每個有支援的診斷項目取 top-5 chunks，交給 Person A 的 soft-prompt 模型。現有
+soft-prompt checkpoint 原先以 3-chunk 假設交付，5-chunk 重用屬實驗設定，必須另行評估輸出品質。
 
 詳細資產與檢索設定請見 [Person B README](components/person_b/README.md)。
 

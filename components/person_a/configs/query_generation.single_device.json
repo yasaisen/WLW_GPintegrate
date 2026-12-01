@@ -8,7 +8,7 @@
     "model_name": "google/gemma-3-1b-it",
     "model_revision": "dcc83ea841ab6100d6b47a070329e1ba4cf78752",
     "checkpoint_path": "../reference/person_a/checkpoint/soft_prompt_stage2_64SP_50epoch_chunk_option_conditions_retrieval_mixed_best.pt",
-    "required_chunk_count": 3,
+    "required_chunk_count": 5,
     "max_input_len": 8192,
     "max_new_tokens": 8192,
     "dtype": "auto",

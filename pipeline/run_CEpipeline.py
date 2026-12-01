@@ -373,6 +373,11 @@ def main() -> None:
         dest="case_ids",
         help="Run only this case_id; repeat to select multiple cases",
     )
+    parser.add_argument(
+        "--force-interest-pattern",
+        action="store_true",
+        help="ignore an existing E_rois.json and rerun Person C",
+    )
     args = parser.parse_args()
 
     executor = args.executor or (
@@ -382,6 +387,9 @@ def main() -> None:
         raise ValueError("The production CE profile requires --executor docker")
 
     configs, _ = _load_profile_configs(args.profile)
+    interest_pattern_settings = full_pipeline._load_interest_pattern_settings(
+        configs["interest_pattern"]
+    )
     if args.profile == "production":
         histologic_mapping, mapping_provenance = load_histologic_mapping(
             HISTOLOGIC_MAPPING_PATH,
@@ -420,6 +428,7 @@ def main() -> None:
                     "executor": executor,
                     "case_list": sibling_logical_path(case_list_path),
                     "visual_attributes_used": False,
+                    "force_interest_pattern": args.force_interest_pattern,
                 },
                 ensure_ascii=False,
             )
@@ -463,16 +472,37 @@ def main() -> None:
                 ("report_decompose", [case_input], d_path),
                 ("interest_pattern", [case_input], e_path),
             ):
+                record = None
+                if stage == "interest_pattern":
+                    if args.force_interest_pattern:
+                        message = (
+                            f"case {case_id}: --force-interest-pattern set; "
+                            "running Person C"
+                        )
+                        print(message, flush=True)
+                        log.write(message + "\n")
+                        log.flush()
+                    else:
+                        record = full_pipeline.reuse_interest_pattern_artifact(
+                            output,
+                            materialized_source,
+                            raw_case,
+                            case_list_path,
+                            configs[stage],
+                            interest_pattern_settings,
+                            log=log,
+                        )
                 try:
-                    record = full_pipeline.run_component(
-                        stage,
-                        inputs,
-                        output,
-                        configs[stage],
-                        executor=executor,
-                        log=log,
-                        external_wsi_mounts=external_wsi_mounts,
-                    )
+                    if record is None:
+                        record = full_pipeline.run_component(
+                            stage,
+                            inputs,
+                            output,
+                            configs[stage],
+                            executor=executor,
+                            log=log,
+                            external_wsi_mounts=external_wsi_mounts,
+                        )
                 except subprocess.CalledProcessError as exc:
                     skip_error = full_pipeline._skippable_case_error(stage, exc)
                     if skip_error is None:
@@ -584,6 +614,7 @@ def main() -> None:
         "pipeline": "ce-direct",
         "profile": args.profile,
         "executor": executor,
+        "force_interest_pattern": args.force_interest_pattern,
         "visual_attributes_used": False,
         "case_list": sibling_logical_path(case_list_path),
         "log_path": sibling_logical_path(log_path),
