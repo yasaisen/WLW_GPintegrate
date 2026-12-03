@@ -104,7 +104,7 @@ dependency-free contract stub.
 | `example.dense.hashing.json`, `example.rag_database.json` | `dense`, `rag_database` | copies of the files under `examples/` |
 
 Retrieval parameters (all in config, none hard-coded): `retrieval.dx_items` (only
-`Histologic_Type`), `top_k` (5), `candidate_k` (5, must be >= `top_k`), `min_chunks` (5),
+`Histologic_Type`), `top_k` (3), `candidate_k` (3, must be >= `top_k`), `min_chunks` (3),
 `embedding.max_tokens`, `embedding.query_max_tokens` (128), `embedding.device`, `embedding.dtype`,
 `embedding.batch_size`, and `retrieval.queries` (one query per `DxResultCls`).
 
@@ -114,9 +114,10 @@ Retrieval parameters (all in config, none hard-coded): `retrieval.dx_items` (onl
   `OTHER`/`AMBIGUOUS` (and cases without a Histologic_Type) get no chunks; Person A marks them
   unmapped and does not read F for them.
 - Chunks are ordered best first and `retrieval_rank` is 1..`top_k`; ties keep corpus order.
-- Person A reads **exactly five** chunks per mapped Histologic_Type in F order, so `top_k` is 5
-  and fewer than `min_chunks` is an error, never padding. The delivered soft-prompt checkpoint
-  was originally integrated under a three-chunk assumption; five-chunk reuse is experimental.
+- Person A reads **exactly three** chunks per mapped Histologic_Type in F order by default, so
+  `top_k` is 3 and fewer than `min_chunks` is an error, never padding. The pipeline's
+  `--chunk_num` option changes all retrieval/generation counts together; non-default counts are
+  experimental.
 - `relevance_score` is the cosine clipped to 0..1; `dense_score` is the raw cosine.
 - `indexed_token_count` is the number of tokens actually embedded (capped at `max_tokens`).
 
@@ -170,7 +171,7 @@ ranks and `dense_score` to 6 decimals; the whole run, including model digest che
 
 - **Truncation:** 69 of the 1256 sections are longer than 512 tokens and are truncated when
   embedded (measured with this model's tokenizer). `indexed_token_count` shows it per chunk.
-- **Section choice is not restricted.** The five chunks are the five closest sections of any kind,
+- **Section choice is not restricted.** The selected chunks are the closest sections of any kind,
   so they can include sections with no visual description (for example Localization). Whether
   retrieval should be limited to Histopathology/Cytology/Essential criteria depends on what Person
   A's soft prompt was trained on and is undecided.

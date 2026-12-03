@@ -16,7 +16,12 @@ from components.person_c import interest_pattern
 from contracts.metadata import iter_rois
 from contracts.paths import RUN_ROOT
 from contracts.runtime import validate_artifact, validate_case_list_input
-from pipeline import run_pipeline, run_pipeline_SIF
+from pipeline import (
+    run_ABpipeline,
+    run_Epipeline_SIF,
+    run_pipeline,
+    run_pipeline_SIF,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +40,8 @@ class ContractExamplePipelineTest(unittest.TestCase):
 
             external = Path(temp_dir) / "external-wsi"
             external.mkdir()
+            runtime_config = Path(temp_dir) / "runtime-config.json"
+            runtime_config.write_text("{}\n", encoding="utf-8")
             config = run_pipeline.PROFILES["production"]["interest_pattern"]
             input_path = RUN_ROOT / "input/pipeline/case.json"
             output_path = RUN_ROOT / "output/work/E_rois.json"
@@ -50,6 +57,7 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     config,
                     [(external, "/external_wsi/example")],
                     runtime="true",
+                    runtime_config=runtime_config,
                 )
 
             self.assertEqual("/usr/bin/true", command[0])
@@ -61,6 +69,13 @@ class ContractExamplePipelineTest(unittest.TestCase):
             )
             self.assertIn(
                 f"{external.resolve()}:/external_wsi/example:ro",
+                command,
+            )
+            self.assertIn(
+                (
+                    f"{runtime_config.resolve()}:"
+                    "/app/components/person_c/configs/region_proposal.json:ro"
+                ),
                 command,
             )
             self.assertEqual(
@@ -78,11 +93,11 @@ class ContractExamplePipelineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
             wsi = Path(temp_dir) / "example.svs"
             wsi.touch()
-            raw_case["tissue_blocks"][0]["stains"][0]["filepath"] = str(wsi)
+            raw_case["tissue_blocks"][0]["stains"][0]["filepath"] = "example.svs"
             materialized = run_pipeline._materialize_case(
                 source,
                 raw_case,
-                FIXTURE,
+                Path(temp_dir),
                 executor="sif",
             )
         filepath = materialized["case_list"][0]["tissue_blocks"][0]["stains"][0][
@@ -99,7 +114,7 @@ class ContractExamplePipelineTest(unittest.TestCase):
         materialized = run_pipeline._materialize_case(
             source,
             raw_case,
-            FIXTURE,
+            ROOT,
             executor="local",
         )
 
@@ -110,13 +125,13 @@ class ContractExamplePipelineTest(unittest.TestCase):
             materialized_case["report_raw_content"],
         )
 
-    def test_interest_pattern_cache_reuses_only_matching_valid_e(self) -> None:
+    def test_interest_pattern_loader_accepts_only_matching_valid_e(self) -> None:
         source = json.loads(FIXTURE.read_text(encoding="utf-8"))
         raw_case = source["case_list"][0]
         materialized = run_pipeline._materialize_case(
             source,
             raw_case,
-            FIXTURE,
+            ROOT,
             executor="local",
         )
         settings = run_pipeline._load_interest_pattern_settings(
@@ -126,74 +141,147 @@ class ContractExamplePipelineTest(unittest.TestCase):
         WORK.mkdir(parents=True, exist_ok=True)
 
         with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
-            output = Path(temp_dir) / "E_rois.json"
-            output.write_text(
+            artifact_path = Path(temp_dir) / "source" / "E_rois.json"
+            artifact_path.parent.mkdir()
+            artifact_path.write_text(
                 json.dumps(artifact, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
+            output = Path(temp_dir) / "destination" / "E_rois.json"
 
-            cached, reason = run_pipeline._validated_interest_pattern_cache(
-                output,
+            validated, reason = run_pipeline._validated_interest_pattern_artifact(
+                artifact_path,
                 materialized,
                 raw_case,
-                FIXTURE,
+                ROOT,
                 settings,
             )
             self.assertEqual("validated", reason)
-            self.assertIsNotNone(cached)
+            self.assertIsNotNone(validated)
 
             log = io.StringIO()
             with redirect_stdout(io.StringIO()):
-                record = run_pipeline.reuse_interest_pattern_artifact(
+                record = run_pipeline.load_interest_pattern_artifact(
+                    artifact_path,
                     output,
                     materialized,
                     raw_case,
-                    FIXTURE,
+                    ROOT,
                     run_pipeline.PROFILES["example"]["interest_pattern"],
                     settings,
                     log=log,
                 )
             self.assertEqual(
-                "reused_existing_artifact", record["execution_status"]
+                "loaded_existing_artifact", record["execution_status"]
             )
             self.assertEqual(artifact["producer"], record["producer"])
-            self.assertIn("reused validated E.ROIs", log.getvalue())
+            self.assertEqual(artifact_path.read_bytes(), output.read_bytes())
+            self.assertIn("loaded validated E.ROIs", log.getvalue())
 
             changed_input = deepcopy(materialized)
             changed_input["case_list"][0]["report_raw_content"] += " changed"
-            cached, reason = run_pipeline._validated_interest_pattern_cache(
-                output,
+            validated, reason = run_pipeline._validated_interest_pattern_artifact(
+                artifact_path,
                 changed_input,
                 raw_case,
-                FIXTURE,
+                ROOT,
                 settings,
             )
-            self.assertIsNone(cached)
+            self.assertIsNone(validated)
             self.assertEqual("materialized CaseList input differs", reason)
 
             changed_settings = {**settings, "component_version": "changed"}
-            cached, reason = run_pipeline._validated_interest_pattern_cache(
-                output,
+            validated, reason = run_pipeline._validated_interest_pattern_artifact(
+                artifact_path,
                 materialized,
                 raw_case,
-                FIXTURE,
+                ROOT,
                 changed_settings,
             )
-            self.assertIsNone(cached)
+            self.assertIsNone(validated)
             self.assertEqual("Person C component_version differs", reason)
 
-            output.write_text("{}\n", encoding="utf-8")
-            cached, reason = run_pipeline._validated_interest_pattern_cache(
-                output,
+            artifact_path.write_text("{}\n", encoding="utf-8")
+            validated, reason = run_pipeline._validated_interest_pattern_artifact(
+                artifact_path,
                 materialized,
                 raw_case,
-                FIXTURE,
+                ROOT,
                 settings,
             )
-            self.assertIsNone(cached)
+            self.assertIsNone(validated)
             self.assertIn("unreadable or invalid", reason)
+            with self.assertRaisesRegex(ValueError, "cannot load Person C artifact"):
+                run_pipeline.load_interest_pattern_artifact(
+                    artifact_path,
+                    output,
+                    materialized,
+                    raw_case,
+                    ROOT,
+                    run_pipeline.PROFILES["example"]["interest_pattern"],
+                    settings,
+                    log=io.StringIO(),
+                )
 
-    def test_interest_pattern_cache_rejects_newer_wsi(self) -> None:
+    def test_interest_pattern_loader_supports_all_result_layouts(self) -> None:
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            temp_path = Path(temp_dir)
+            layouts = (
+                temp_path / "pipeline-root" / "cases" / "example-case",
+                temp_path / "person-c-root" / "example-case",
+                temp_path / "single-case-root",
+            )
+            for case_directory in layouts:
+                case_directory.mkdir(parents=True)
+                (case_directory / "E_rois.json").touch()
+
+            self.assertEqual(
+                layouts[0] / "E_rois.json",
+                run_pipeline._resolve_loaded_interest_pattern_path(
+                    temp_path / "pipeline-root",
+                    "example-case",
+                    allow_direct_artifact=False,
+                ),
+            )
+            self.assertEqual(
+                layouts[1] / "E_rois.json",
+                run_pipeline._resolve_loaded_interest_pattern_path(
+                    temp_path / "person-c-root",
+                    "example-case",
+                    allow_direct_artifact=False,
+                ),
+            )
+            self.assertEqual(
+                layouts[2] / "E_rois.json",
+                run_pipeline._resolve_loaded_interest_pattern_path(
+                    temp_path / "single-case-root",
+                    "example-case",
+                    allow_direct_artifact=True,
+                ),
+            )
+            with self.assertRaisesRegex(ValueError, "No Person C E_rois.json"):
+                run_pipeline._resolve_loaded_interest_pattern_path(
+                    temp_path / "single-case-root",
+                    "example-case",
+                    allow_direct_artifact=False,
+                )
+
+            ambiguous_root = temp_path / "ambiguous-root"
+            for case_directory in (
+                ambiguous_root / "cases" / "example-case",
+                ambiguous_root / "example-case",
+            ):
+                case_directory.mkdir(parents=True)
+                (case_directory / "E_rois.json").touch()
+            with self.assertRaisesRegex(ValueError, "Ambiguous Person C result"):
+                run_pipeline._resolve_loaded_interest_pattern_path(
+                    ambiguous_root,
+                    "example-case",
+                    allow_direct_artifact=False,
+                )
+
+    def test_interest_pattern_loader_rejects_newer_wsi(self) -> None:
         source = json.loads(FIXTURE.read_text(encoding="utf-8"))
         raw_case = source["case_list"][0]
         WORK.mkdir(parents=True, exist_ok=True)
@@ -204,11 +292,11 @@ class ContractExamplePipelineTest(unittest.TestCase):
             wsi.touch()
             stain = raw_case["tissue_blocks"][0]["stains"][0]
             stain["stain_type"] = "HE"
-            stain["filepath"] = str(wsi)
+            stain["filepath"] = "slide.svs"
             materialized = run_pipeline._materialize_case(
                 source,
                 raw_case,
-                temp_path / "cases.json",
+                temp_path,
                 executor="local",
             )
             example_settings = run_pipeline._load_interest_pattern_settings(
@@ -230,29 +318,29 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            cached, reason = run_pipeline._validated_interest_pattern_cache(
+            validated, reason = run_pipeline._validated_interest_pattern_artifact(
                 output,
                 materialized,
                 raw_case,
-                temp_path / "cases.json",
+                temp_path,
                 production_settings,
             )
             self.assertEqual("validated", reason)
-            self.assertIsNotNone(cached)
+            self.assertIsNotNone(validated)
 
             newer = output.stat().st_mtime_ns + 1_000_000_000
             os.utime(wsi, ns=(newer, newer))
-            cached, reason = run_pipeline._validated_interest_pattern_cache(
+            validated, reason = run_pipeline._validated_interest_pattern_artifact(
                 output,
                 materialized,
                 raw_case,
-                temp_path / "cases.json",
+                temp_path,
                 production_settings,
             )
-            self.assertIsNone(cached)
+            self.assertIsNone(validated)
             self.assertIn("source WSI is newer", reason)
 
-    def test_interest_pattern_cache_rejects_downstream_mutation(self) -> None:
+    def test_interest_pattern_loader_rejects_downstream_mutation(self) -> None:
         artifact = json.loads(
             (ROOT / "components/person_c/examples/E_rois.expected.json").read_text(
                 encoding="utf-8"
@@ -349,6 +437,8 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 "example",
                 "--case-list",
                 str(case_list),
+                "--data-prefix-path",
+                str(run_dir),
                 "--literature",
                 str(run_dir / "unused-literature.json"),
                 "--artifacts",
@@ -403,7 +493,7 @@ class ContractExamplePipelineTest(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            5,
+            3,
             run_pipeline._validate_production_chunk_counts(documents),
         )
         self.assertEqual("region_proposal", documents["interest_pattern"]["mode"])
@@ -416,10 +506,600 @@ class ContractExamplePipelineTest(unittest.TestCase):
             stage: json.loads(path.read_text(encoding="utf-8"))
             for stage, path in run_pipeline.PROFILES["production"].items()
         }
-        documents["query_generation"]["backend"]["required_chunk_count"] = 3
+        documents["query_generation"]["backend"]["required_chunk_count"] = 5
 
         with self.assertRaisesRegex(ValueError, "chunk counts must match"):
             run_pipeline._validate_production_chunk_counts(documents)
+
+        for value in (0, -1):
+            invalid = deepcopy(documents)
+            invalid["knowledge_retrieval"]["retrieval"].update(
+                top_k=value,
+                candidate_k=value,
+                min_chunks=value,
+            )
+            invalid["query_generation"]["backend"][
+                "required_chunk_count"
+            ] = value
+            with self.subTest(value=value), self.assertRaisesRegex(
+                ValueError,
+                "must be positive",
+            ):
+                run_pipeline._validate_production_chunk_counts(invalid)
+
+    def test_chunk_runtime_configs_use_default_or_cli_override(self) -> None:
+        configs = run_pipeline.PROFILES["production"]
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            artifacts = Path(temp_dir) / "artifacts"
+
+            runtime_configs, metadata = (
+                run_pipeline._prepare_chunk_runtime_configs(
+                    "production",
+                    configs,
+                    None,
+                    artifacts,
+                )
+            )
+            self.assertEqual(3, metadata["configured_chunk_num"])
+            self.assertEqual(3, metadata["effective_chunk_num"])
+            self.assertEqual("config", metadata["source"])
+
+            runtime_configs, metadata = (
+                run_pipeline._prepare_chunk_runtime_configs(
+                    "production",
+                    configs,
+                    7,
+                    artifacts,
+                )
+            )
+            self.assertEqual(3, metadata["configured_chunk_num"])
+            self.assertEqual(7, metadata["effective_chunk_num"])
+            self.assertEqual("cli", metadata["source"])
+            documents = {
+                stage: json.loads(path.read_text(encoding="utf-8"))
+                for stage, path in runtime_configs.items()
+            }
+            self.assertEqual(
+                7,
+                run_pipeline._validate_production_chunk_counts(documents),
+            )
+
+            command = run_pipeline._docker_command(
+                "knowledge_retrieval",
+                [RUN_ROOT / "input/pipeline/A_literature.json"],
+                RUN_ROOT / "output/work/F_chunks.json",
+                configs["knowledge_retrieval"],
+                [],
+                runtime_configs["knowledge_retrieval"],
+            )
+            mount = command[command.index("--mount") + 1]
+            self.assertIn(
+                f"source={runtime_configs['knowledge_retrieval'].resolve()}",
+                mount,
+            )
+            self.assertIn(
+                "target=/app/components/person_b/configs/dense.default.json",
+                mount,
+            )
+            self.assertTrue(mount.endswith(",readonly"))
+
+    def test_chunk_override_rejects_example_and_nonpositive_values(self) -> None:
+        with self.assertRaisesRegex(ValueError, "production profile"):
+            run_pipeline._prepare_chunk_runtime_configs(
+                "example",
+                run_pipeline.PROFILES["example"],
+                3,
+                WORK,
+            )
+        for value in ("0", "-1", "not-an-integer"):
+            with self.subTest(value=value), self.assertRaises(Exception):
+                run_pipeline._positive_chunk_num(value)
+
+    def test_data_prefix_resolves_only_relative_contained_wsi_paths(self) -> None:
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            data_prefix = Path(temp_dir) / "datasets"
+            slide = data_prefix / "BRACS/case/example.svs"
+            slide.parent.mkdir(parents=True)
+            slide.touch()
+
+            self.assertEqual(
+                slide.resolve(),
+                run_pipeline._resolve_source_wsi(
+                    "BRACS/case/example.svs",
+                    data_prefix.resolve(),
+                ),
+            )
+            with self.assertRaisesRegex(ValueError, "must be relative"):
+                run_pipeline._resolve_source_wsi(str(slide), data_prefix.resolve())
+            with self.assertRaisesRegex(ValueError, "escapes"):
+                run_pipeline._resolve_source_wsi(
+                    "../outside.svs",
+                    data_prefix.resolve(),
+                )
+
+    def test_clee_runtime_config_defaults_to_500_and_accepts_override_8(self) -> None:
+        config = run_pipeline.PROFILES["production"]["clee"]
+        self.assertEqual(
+            500,
+            json.loads(config.read_text(encoding="utf-8"))[
+                "max_roi_dxitem_inputs_per_forward"
+            ],
+        )
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            artifacts = Path(temp_dir) / "artifacts"
+            default_path, default_metadata = (
+                run_pipeline._prepare_clee_runtime_config(
+                    config,
+                    None,
+                    artifacts,
+                    materialize=True,
+                )
+            )
+            self.assertIsNotNone(default_path)
+            self.assertEqual(
+                500,
+                default_metadata[
+                    "effective_max_roi_dxitem_inputs_per_forward"
+                ],
+            )
+            self.assertEqual("config", default_metadata["source"])
+
+            override_path, override_metadata = (
+                run_pipeline._prepare_clee_runtime_config(
+                    config,
+                    8,
+                    artifacts,
+                    materialize=True,
+                )
+            )
+            self.assertEqual(
+                8,
+                json.loads(override_path.read_text(encoding="utf-8"))[
+                    "max_roi_dxitem_inputs_per_forward"
+                ],
+            )
+            self.assertEqual("cli", override_metadata["source"])
+
+        for value in ("0", "-1", "not-an-integer"):
+            with self.subTest(value=value), self.assertRaises(Exception):
+                run_pipeline._positive_max_roi_dxitem_inputs_per_forward(value)
+
+    def test_clee_handoff_is_explicit_checksummed_and_prefix_portable(self) -> None:
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            temp_path = Path(temp_dir)
+            passing_root = temp_path / "passing"
+            case_root = passing_root / "cases/case-001"
+            case_root.mkdir(parents=True)
+
+            h_artifact = json.loads(
+                (
+                    ROOT / "components/person_d/examples/H_matches.expected.json"
+                ).read_text(encoding="utf-8")
+            )
+            for block in h_artifact["payload"]["case_list"][0]["tissue_blocks"]:
+                for stain in block["stains"]:
+                    stain["filepath"] = (
+                        "/external_wsi/0123456789abcdef/example.svs"
+                    )
+            d_artifact = deepcopy(h_artifact)
+            d_artifact["contract"] = "D.DxPairs"
+            d_artifact["artifact_id"] = "D-case-001"
+            d_artifact["producer"] = "test/d"
+            d_path = case_root / "D_dx_pairs.json"
+            h_path = case_root / "H_matches.json"
+            i_path = case_root / "I_selected_rois.json"
+            d_path.write_text(json.dumps(d_artifact) + "\n", encoding="utf-8")
+            h_path.write_text(json.dumps(h_artifact) + "\n", encoding="utf-8")
+
+            local_prefix = temp_path / "local-datasets"
+            local_source = local_prefix / "BRACS/example"
+            local_source.mkdir(parents=True)
+            (local_source / "example.svs").touch()
+            hpc_prefix = temp_path / "hpc-datasets"
+            hpc_source = hpc_prefix / "BRACS/example"
+            hpc_source.mkdir(parents=True)
+            (hpc_source / "example.svs").touch()
+
+            runtime_config, configuration = (
+                run_pipeline._prepare_clee_runtime_config(
+                    run_pipeline.PROFILES["production"]["clee"],
+                    None,
+                    passing_root,
+                    materialize=True,
+                )
+            )
+            self.assertIsNotNone(runtime_config)
+            case_record = run_pipeline.build_clee_handoff_case(
+                artifacts=passing_root,
+                case_id="case-001",
+                d_path=d_path,
+                h_path=h_path,
+                i_path=i_path,
+                external_wsi_mounts=[
+                    (local_source, "/external_wsi/0123456789abcdef")
+                ],
+                data_prefix_path=local_prefix,
+            )
+            handoff_path = run_pipeline.write_clee_handoff(
+                artifacts=passing_root,
+                source_pipeline="full",
+                cases=[case_record],
+                clee_configuration=configuration,
+                clee_runtime_config=runtime_config,
+            )
+            (passing_root / "run_manifest.json").write_text(
+                json.dumps(
+                    {
+                        "profile": "production",
+                        "pass_to_hpc_clee": True,
+                        "clee_handoff": handoff_path.name,
+                        "passed_cases": [case_record],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            _, validated_config, cases = run_Epipeline_SIF._validate_handoff(
+                passing_root,
+                hpc_prefix,
+            )
+            self.assertEqual(runtime_config, validated_config)
+            self.assertEqual(
+                [(hpc_source.resolve(), "/external_wsi/0123456789abcdef")],
+                cases[0]["external_wsi_mounts"],
+            )
+
+            (passing_root / "run_manifest.json").write_text(
+                json.dumps(
+                    {
+                        "profile": "production",
+                        "pass_to_hpc_clee": False,
+                        "clee_handoff": handoff_path.name,
+                        "passed_cases": [case_record],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "explicit"):
+                run_Epipeline_SIF._validate_handoff(passing_root, hpc_prefix)
+
+            (passing_root / "run_manifest.json").write_text(
+                json.dumps(
+                    {
+                        "profile": "production",
+                        "pass_to_hpc_clee": True,
+                        "clee_handoff": handoff_path.name,
+                        "passed_cases": [case_record],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            def fake_run_clee(stage, inputs, output, config, **kwargs):
+                artifact = json.loads(
+                    (
+                        ROOT
+                        / "components/person_d/examples/"
+                        "H_matches.empty.expected.json"
+                    ).read_text(encoding="utf-8")
+                )
+                artifact["contract"] = "I.CLEESelectedROIs"
+                artifact["artifact_id"] = "I-case-001"
+                artifact["producer"] = "test/person-e"
+                artifact["payload"].setdefault("reference_versions", {})[
+                    "clee_inference"
+                ] = {"max_roi_dxitem_inputs_per_forward": 500}
+                output.write_text(
+                    json.dumps(artifact) + "\n",
+                    encoding="utf-8",
+                )
+                return {
+                    "stage": stage,
+                    "elapsed_seconds": 0.01,
+                    "execution_status": "executed",
+                    "max_roi_dxitem_inputs_per_forward": kwargs[
+                        "max_roi_dxitem_inputs_per_forward"
+                    ],
+                }
+
+            argv = [
+                str(ROOT / "pipeline/run_Epipeline_SIF.py"),
+                "--load-passing-result-path",
+                str(passing_root),
+                "--data-prefix-path",
+                str(hpc_prefix),
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(
+                    run_pipeline,
+                    "run_component",
+                    side_effect=fake_run_clee,
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                run_Epipeline_SIF.main()
+
+            e_manifest = json.loads(
+                (passing_root / "E_run_manifest.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(500, e_manifest["max_roi_dxitem_inputs_per_forward"])
+            self.assertEqual("case-001", e_manifest["completed_cases"][0]["case_id"])
+
+    def test_full_pipeline_passes_d_and_h_without_running_person_e(self) -> None:
+        source = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        source["case_list"][0]["tissue_blocks"][0]["stains"][0][
+            "filepath"
+        ] = "example/not-opened.example"
+        structured_report = json.loads(
+            (
+                ROOT
+                / "components/person_a/examples/report_decompose/"
+                "D_dx_pairs.expected.json"
+            ).read_text(encoding="utf-8")
+        )["payload"]["case_list"][0]["structured_report"]
+        WORK.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            run_dir = Path(temp_dir)
+            data_prefix = run_dir / "datasets"
+            slide = data_prefix / "example/not-opened.example"
+            slide.parent.mkdir(parents=True)
+            slide.touch()
+            case_list = run_dir / "cases.json"
+            literature = run_dir / "A_literature.json"
+            artifacts = run_dir / "artifacts"
+            case_list.write_text(json.dumps(source) + "\n", encoding="utf-8")
+            literature.touch()
+            called_stages: list[str] = []
+
+            def fake_run_component(stage, inputs, output, config, **kwargs):
+                called_stages.append(stage)
+                if stage == "report_decompose":
+                    payload = json.loads(inputs[0].read_text(encoding="utf-8"))
+                    payload["data_mode"] = "inference"
+                    case = payload["case_list"][0]
+                    case["structured_report"] = deepcopy(structured_report)
+                    for block in case["tissue_blocks"]:
+                        for stain in block["stains"]:
+                            stain["roi_num"] = 0
+                            stain["roi_list"] = []
+                    artifact = {
+                        "contract": "D.DxPairs",
+                        "schema_version": "2.0",
+                        "artifact_id": "D-example-case",
+                        "case_id": "example-case",
+                        "producer": "test/report",
+                        "payload": payload,
+                    }
+                    validate_artifact(artifact, "D.DxPairs")
+                    output.write_text(
+                        json.dumps(artifact) + "\n",
+                        encoding="utf-8",
+                    )
+                elif stage == "visual_filter":
+                    d_path = output.parent / "D_dx_pairs.json"
+                    artifact = json.loads(d_path.read_text(encoding="utf-8"))
+                    artifact["contract"] = "H.MatchedROIs"
+                    artifact["artifact_id"] = "H-example-case"
+                    artifact["producer"] = "test/visual-filter"
+                    validate_artifact(artifact, "H.MatchedROIs")
+                    output.write_text(
+                        json.dumps(artifact) + "\n",
+                        encoding="utf-8",
+                    )
+                return {
+                    "stage": stage,
+                    "elapsed_seconds": 0.01,
+                    "execution_status": "executed",
+                }
+
+            argv = [
+                str(ROOT / "pipeline/run_pipeline.py"),
+                "--profile",
+                "production",
+                "--executor",
+                "docker",
+                "--case-list",
+                str(case_list),
+                "--data-prefix-path",
+                str(data_prefix),
+                "--literature",
+                str(literature),
+                "--artifacts",
+                str(artifacts),
+                "--pass-to-hpc-clee",
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(run_pipeline, "_assert_production_literature"),
+                patch.object(
+                    run_pipeline,
+                    "run_component",
+                    side_effect=fake_run_component,
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                run_pipeline.main()
+
+            self.assertNotIn("clee", called_stages)
+            self.assertFalse(
+                (artifacts / "cases/example-case/I_selected_rois.json").exists()
+            )
+            manifest = json.loads(
+                (artifacts / "run_manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertTrue(manifest["pass_to_hpc_clee"])
+            self.assertEqual([], manifest["completed_cases"])
+            self.assertEqual(["example-case"], [
+                item["case_id"] for item in manifest["passed_cases"]
+            ])
+            self.assertEqual("clee_handoff.json", manifest["clee_handoff"])
+            _, _, validated_cases = run_Epipeline_SIF._validate_handoff(
+                artifacts,
+                data_prefix,
+            )
+            self.assertEqual("example-case", validated_cases[0]["case_id"])
+
+    def test_person_e_pipeline_flags_are_exposed_by_all_relevant_runners(self) -> None:
+        for script_name in (
+            "run_pipeline.py",
+            "run_pipeline_SIF.py",
+            "run_CDEpipeline.py",
+            "run_CEpipeline.py",
+        ):
+            with self.subTest(script=script_name):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "pipeline" / script_name),
+                        "--help",
+                    ],
+                    cwd=ROOT,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn("--data-prefix-path", result.stdout)
+                self.assertIn("--pass-to-hpc-clee", result.stdout)
+                self.assertIn(
+                    "--max_roi_dxitem_inputs_per_forward",
+                    result.stdout,
+                )
+
+        e_result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "pipeline/run_Epipeline_SIF.py"),
+                "--help",
+            ],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("--load-passing-result-path", e_result.stdout)
+        self.assertIn("--data-prefix-path", e_result.stdout)
+
+        ab_result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "pipeline/run_ABpipeline.py"),
+                "--help",
+            ],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("--data-prefix-path", ab_result.stdout)
+
+    def test_full_and_ab_runners_forward_chunk_override(self) -> None:
+        source = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            run_dir = Path(temp_dir)
+            case_list = run_dir / "cases.json"
+            literature = run_dir / "A_literature.json"
+            wsi = run_dir / "example.svs"
+            wsi.touch()
+            source["case_list"][0]["tissue_blocks"][0]["stains"][0][
+                "filepath"
+            ] = "example.svs"
+            case_list.write_text(
+                json.dumps(source, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            for runner, name in (
+                (run_pipeline, "full"),
+                (run_ABpipeline, "ab"),
+            ):
+                calls = []
+
+                def fake_run_component(stage, inputs, output, config, **kwargs):
+                    calls.append((stage, kwargs))
+                    return {"stage": stage, "elapsed_seconds": 0.01}
+
+                artifacts = run_dir / f"{name}-artifacts"
+                argv = [
+                    str(ROOT / "pipeline" / f"run_{name}.py"),
+                    "--profile",
+                    "production",
+                    "--executor",
+                    "docker",
+                    "--case-list",
+                    str(case_list),
+                    "--data-prefix-path",
+                    str(run_dir),
+                    "--literature",
+                    str(literature),
+                    "--artifacts",
+                    str(artifacts),
+                    "--chunk_num=4",
+                ]
+                with (
+                    patch.object(sys, "argv", argv),
+                    patch.object(
+                        run_pipeline,
+                        "_assert_production_literature",
+                    ),
+                    patch.object(
+                        run_pipeline,
+                        "run_component",
+                        side_effect=fake_run_component,
+                    ),
+                    patch.object(
+                        run_ABpipeline,
+                        "_generation_model_output_present",
+                        return_value=False,
+                    ),
+                    redirect_stdout(io.StringIO()),
+                ):
+                    runner.main()
+
+                by_stage = {stage: kwargs for stage, kwargs in calls}
+                for stage in ("knowledge_retrieval", "query_generation"):
+                    self.assertEqual(4, by_stage[stage]["chunk_num"])
+                    self.assertTrue(
+                        by_stage[stage]["runtime_config"].is_file()
+                    )
+                for stage, kwargs in calls:
+                    if stage == "clee":
+                        self.assertEqual(
+                            500,
+                            kwargs[
+                                "max_roi_dxitem_inputs_per_forward"
+                            ],
+                        )
+                        self.assertTrue(kwargs["runtime_config"].is_file())
+                    elif stage not in {
+                        "knowledge_retrieval",
+                        "query_generation",
+                    }:
+                        self.assertIsNone(kwargs["runtime_config"])
+                        self.assertIsNone(kwargs["chunk_num"])
+
+                manifest = json.loads(
+                    (artifacts / "run_manifest.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(
+                    4,
+                    manifest["chunk_configuration"]["effective_chunk_num"],
+                )
+                self.assertEqual(
+                    "cli",
+                    manifest["chunk_configuration"]["source"],
+                )
 
     def test_complete_example_pipeline(self) -> None:
         source = json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -459,6 +1139,8 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 "example",
                 "--case-list",
                 str(case_list),
+                "--data-prefix-path",
+                str(run_dir),
                 "--literature",
                 str(literature),
                 "--artifacts",
@@ -473,7 +1155,9 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 text=True,
             )
             e_path = artifacts / "cases/example-case/E_rois.json"
-            first_e_mtime = e_path.stat().st_mtime_ns
+            prior_results = run_dir / "prior-person-c"
+            prior_results.mkdir()
+            (prior_results / "E_rois.json").write_bytes(e_path.read_bytes())
             subprocess.run(
                 pipeline_command,
                 cwd=ROOT,
@@ -482,7 +1166,6 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(first_e_mtime, e_path.stat().st_mtime_ns)
 
             validate_artifact(
                 json.loads(literature.read_text(encoding="utf-8")), "A.Literature"
@@ -532,32 +1215,44 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 for item in manifest["executions"]
                 if item["stage"] == "interest_pattern"
             )
-            self.assertEqual(
-                "reused_existing_artifact",
-                interest_record["execution_status"],
-            )
-            self.assertIn("artifact_sha256", interest_record)
+            self.assertEqual("executed", interest_record["execution_status"])
+            self.assertIsNone(manifest["load_interest_pattern_path"])
 
             subprocess.run(
-                [*pipeline_command, "--force-interest-pattern"],
+                [
+                    *pipeline_command,
+                    "--load-interest-pattern-path",
+                    str(prior_results),
+                ],
                 cwd=ROOT,
                 env=environment,
                 check=True,
                 capture_output=True,
                 text=True,
             )
-            forced_manifest = json.loads(
+            loaded_manifest = json.loads(
                 (artifacts / "run_manifest.json").read_text(encoding="utf-8")
             )
-            forced_interest_record = next(
+            loaded_interest_record = next(
                 item
-                for item in forced_manifest["executions"]
+                for item in loaded_manifest["executions"]
                 if item["stage"] == "interest_pattern"
             )
-            self.assertTrue(forced_manifest["force_interest_pattern"])
-            self.assertEqual("executed", forced_interest_record["execution_status"])
+            self.assertEqual(
+                str(prior_results),
+                loaded_manifest["load_interest_pattern_path"],
+            )
+            self.assertEqual(
+                "loaded_existing_artifact",
+                loaded_interest_record["execution_status"],
+            )
+            self.assertIn("artifact_sha256", loaded_interest_record)
+            self.assertEqual(
+                str(prior_results / "E_rois.json"),
+                loaded_interest_record["source_artifact_path"],
+            )
 
-    def test_reduced_runners_reuse_interest_pattern_output(self) -> None:
+    def test_reduced_runners_load_only_explicit_interest_pattern_output(self) -> None:
         source = json.loads(FIXTURE.read_text(encoding="utf-8"))
         WORK.mkdir(parents=True, exist_ok=True)
         environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -580,18 +1275,44 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     "example",
                     "--case-list",
                     str(case_list),
+                    "--data-prefix-path",
+                    str(run_dir),
                     "--artifacts",
                     str(artifacts),
                 ]
-                for _ in range(2):
-                    subprocess.run(
-                        command,
-                        cwd=ROOT,
-                        env=environment,
-                        check=True,
-                        capture_output=True,
-                        text=True,
+                if script_name == "run_CDEpipeline.py":
+                    command.extend(
+                        [
+                            "--visualattr-condition-path",
+                            str(
+                                ROOT.parent
+                                / "reference/other/"
+                                "[typeLevel]visualAttrs_v1.2.1_2603241656.json"
+                            ),
+                        ]
                     )
+                subprocess.run(
+                    command,
+                    cwd=ROOT,
+                    env=environment,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                prior_results = run_dir / "prior-person-c"
+                prior_case = prior_results / "example-case"
+                prior_case.mkdir(parents=True)
+                (prior_case / "E_rois.json").write_bytes(
+                    (artifacts / "cases/example-case/E_rois.json").read_bytes()
+                )
+                subprocess.run(
+                    command,
+                    cwd=ROOT,
+                    env=environment,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
 
                 manifest = json.loads(
                     (artifacts / "run_manifest.json").read_text(encoding="utf-8")
@@ -601,30 +1322,32 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     for item in manifest["component_executions"]
                     if item["stage"] == "interest_pattern"
                 )
-                self.assertEqual(
-                    "reused_existing_artifact",
-                    interest_record["execution_status"],
-                )
+                self.assertEqual("executed", interest_record["execution_status"])
+                self.assertIsNone(manifest["load_interest_pattern_path"])
 
                 subprocess.run(
-                    [*command, "--force-interest-pattern"],
+                    [
+                        *command,
+                        "--load-interest-pattern-path",
+                        str(prior_results),
+                    ],
                     cwd=ROOT,
                     env=environment,
                     check=True,
                     capture_output=True,
                     text=True,
                 )
-                forced_manifest = json.loads(
+                loaded_manifest = json.loads(
                     (artifacts / "run_manifest.json").read_text(encoding="utf-8")
                 )
-                forced_interest_record = next(
+                loaded_interest_record = next(
                     item
-                    for item in forced_manifest["component_executions"]
+                    for item in loaded_manifest["component_executions"]
                     if item["stage"] == "interest_pattern"
                 )
-                self.assertTrue(forced_manifest["force_interest_pattern"])
                 self.assertEqual(
-                    "executed", forced_interest_record["execution_status"]
+                    "loaded_existing_artifact",
+                    loaded_interest_record["execution_status"],
                 )
 
 

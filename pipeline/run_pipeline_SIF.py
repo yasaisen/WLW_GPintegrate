@@ -132,6 +132,7 @@ def build_sif_command(
     external_wsi_mounts: list[tuple[Path, str]],
     *,
     runtime: str | None = None,
+    runtime_config: Path | None = None,
 ) -> list[str]:
     """Return one hermetic SIF command for ``run_pipeline.run_component``."""
 
@@ -175,6 +176,19 @@ def build_sif_command(
     )
     for source, target in external_wsi_mounts:
         command.extend(["--bind", _bind_argument(source, target, "ro")])
+    container_config = _container_config_path(config)
+    if runtime_config is not None:
+        resolved_runtime_config = resolve_run_path(runtime_config)
+        if not resolved_runtime_config.is_file():
+            raise FileNotFoundError(
+                f"Runtime component config does not exist: {resolved_runtime_config}"
+            )
+        command.extend(
+            [
+                "--bind",
+                _bind_argument(resolved_runtime_config, container_config, "ro"),
+            ]
+        )
 
     command.extend([str(sif_image_path(stage)), "python", "-m", module])
     for input_path in inputs:
@@ -184,7 +198,7 @@ def build_sif_command(
             "--output",
             _container_run_path(output),
             "--config",
-            _container_config_path(config),
+            container_config,
         ]
     )
     return command

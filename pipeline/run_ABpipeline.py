@@ -91,7 +91,7 @@ def _load_profile_configs(profile: str) -> tuple[dict[str, Path], dict[str, dict
 def _materialize_text_case(
     source: dict[str, Any],
     raw_case: dict[str, Any],
-    case_list_path: Path,
+    data_prefix_path: Path,
 ) -> dict[str, Any]:
     """Create a component input without resolving or mounting WSI files.
 
@@ -103,7 +103,7 @@ def _materialize_text_case(
     return full_pipeline._materialize_case(
         source,
         raw_case,
-        case_list_path,
+        data_prefix_path,
         executor="local",
     )
 
@@ -141,6 +141,12 @@ def main() -> None:
         help="CaseList input below the sibling run directory",
     )
     parser.add_argument(
+        "--data-prefix-path",
+        type=Path,
+        required=True,
+        help="dataset directory used to resolve relative CaseList WSI paths",
+    )
+    parser.add_argument(
         "--literature",
         type=Path,
         default=INPUTS / "A_literature.json",
@@ -159,6 +165,16 @@ def main() -> None:
         help="Run only this case_id; repeat to select multiple cases",
     )
     parser.add_argument(
+        "--chunk_num",
+        "--chunk-num",
+        dest="chunk_num",
+        type=full_pipeline._positive_chunk_num,
+        help=(
+            "override the shared Person B retrieval and Person A generation "
+            "chunk count; default: read the production configs"
+        ),
+    )
+    parser.add_argument(
         "--has-structured-report",
         action="store_true",
         help=(
@@ -174,9 +190,20 @@ def main() -> None:
 
     configs, _ = _load_profile_configs(args.profile)
     case_list_path = resolve_run_path(args.case_list)
+    data_prefix_path = full_pipeline._resolve_data_prefix_path(
+        args.data_prefix_path
+    )
     literature = resolve_run_path(args.literature)
     artifacts = resolve_run_path(args.artifacts)
     artifacts.mkdir(parents=True, exist_ok=True)
+    runtime_configs, chunk_configuration = (
+        full_pipeline._prepare_chunk_runtime_configs(
+            args.profile,
+            configs,
+            args.chunk_num,
+            artifacts,
+        )
+    )
     if args.profile == "production":
         full_pipeline._assert_production_literature(literature)
     source = (
@@ -209,8 +236,10 @@ def main() -> None:
                     "profile": args.profile,
                     "executor": executor,
                     "case_list": sibling_logical_path(case_list_path),
+                    "data_prefix_path": str(data_prefix_path),
                     "literature": sibling_logical_path(literature),
                     "has_structured_report": args.has_structured_report,
+                    "chunk_configuration": chunk_configuration,
                     "wsi_files_used": False,
                 },
                 ensure_ascii=False,
@@ -237,7 +266,7 @@ def main() -> None:
             materialized_source = _materialize_text_case(
                 source,
                 raw_case,
-                case_list_path,
+                data_prefix_path,
             )
             write_case_list_input(materialized_source, case_input)
 
@@ -298,6 +327,12 @@ def main() -> None:
                         executor=executor,
                         log=log,
                         external_wsi_mounts=[],
+                        runtime_config=runtime_configs.get(stage),
+                        chunk_num=(
+                            chunk_configuration["effective_chunk_num"]
+                            if stage in runtime_configs
+                            else None
+                        ),
                     )
                 except subprocess.CalledProcessError as exc:
                     skip_error = full_pipeline._skippable_case_error(stage, exc)
@@ -364,7 +399,9 @@ def main() -> None:
         "pipeline": "ab-visual-condition-generation",
         "profile": args.profile,
         "executor": executor,
+        "data_prefix_path": str(data_prefix_path),
         "has_structured_report": args.has_structured_report,
+        "chunk_configuration": chunk_configuration,
         "condition_generation_model_used": any(
             item["condition_generation_model_used"] for item in completed_cases
         ),

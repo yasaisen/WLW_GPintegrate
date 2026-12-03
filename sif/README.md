@@ -33,6 +33,16 @@ wlw-hpc/
     └── logs/
 ```
 
+WSI datasets may live elsewhere. `cases.json` stores only paths relative to the
+dataset root; every pipeline receives the site-specific root explicitly.  The
+verified paths are `/media/yasaisen/NAS8/for_research/datasets` locally and
+`/work/misaka13/datasets` on HPC.
+
+```text
+/work/misaka13/datasets/
+└── BRACS/...
+```
+
 The same `reference` tree is shared by all five images; do not make one copy per
 SIF. Runtime code resolves the sibling tree to `/reference`. Person A, B, C, and
 D enforce their declared hashes while loading or through their supplied verifier.
@@ -79,10 +89,12 @@ The authoritative names, revisions, sizes, hashes, and access policies are the
 five `components/person_*/external-assets.yaml` files. Copying the tree does not
 grant redistribution rights; keep it within the approved research access group.
 
-Prefer storing WSI inputs below `run/`. If a CaseList uses an absolute WSI path
-outside `run/`, the SIF runner explicitly bind-mounts its parent directory
-read-only at a deterministic `/external_wsi/<hash>` path and rewrites only the
-materialized per-case input.
+CaseList WSI paths must be relative to the required `--data-prefix-path` and
+cannot escape it. The SIF runner resolves each path on the host, bind-mounts its
+parent directory read-only at a deterministic `/external_wsi/<hash>` path, and
+rewrites only the materialized per-case input. A CLEE handoff stores the source
+directory relative to the prefix plus the original container target, so the
+same H artifact remains usable when the HPC prefix differs from the local one.
 
 ## Build
 
@@ -158,14 +170,29 @@ module load singularity/4.3.7
 python pipeline/run_pipeline_SIF.py \
   --profile production \
   --case-list ../run/input/pipeline/cases.json \
+  --data-prefix-path /work/misaka13/datasets \
   --literature ../run/input/pipeline/A_literature.json \
   --artifacts ../run/output/pipeline
 ```
+
+For a local run stopped after H with `--pass-to-hpc-clee`, resume only Person E
+with the required forward limit of 500:
+
+```bash
+python pipeline/run_Epipeline_SIF.py \
+  --load-passing-result-path ../run/output/pipeline-for-hpc \
+  --data-prefix-path /work/misaka13/datasets
+```
+
+The resume runner accepts only a checksummed `clee_handoff.json` explicitly
+created by `--pass-to-hpc-clee`; it does not infer inputs from legacy result
+directories.
 
 Or submit the provided Slurm template after replacing account and partition:
 
 ```bash
 export WLW_PROJECT_ROOT=/work/<user>/wlw-hpc/WLW_GPintegrate
+export WLW_DATA_PREFIX_PATH=/work/misaka13/datasets
 sbatch sif/run_pipeline.slurm.example --case-id S1202317
 ```
 
@@ -175,6 +202,7 @@ output directory and use the structured report already present in `cases.json`:
 ```bash
 export WLW_PROJECT_ROOT=/work/misaka13/WLW/WLW_GPintegrate
 export WLW_ARTIFACTS=/work/misaka13/WLW/run/output/sif-validation/1003691
+export WLW_DATA_PREFIX_PATH=/work/misaka13/datasets
 sbatch --account=<nano4-account> --partition=<nano4-gpu-partition> \
   sif/run_pipeline.slurm.example \
   --case-id 1003691 \

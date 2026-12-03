@@ -362,6 +362,12 @@ def main() -> None:
         help="CaseList input below the sibling run directory",
     )
     parser.add_argument(
+        "--data-prefix-path",
+        type=Path,
+        required=True,
+        help="dataset directory used to resolve relative CaseList WSI paths",
+    )
+    parser.add_argument(
         "--artifacts",
         type=Path,
         default=RUN_ROOT / "output" / "CEpipeline",
@@ -374,17 +380,60 @@ def main() -> None:
         help="Run only this case_id; repeat to select multiple cases",
     )
     parser.add_argument(
-        "--force-interest-pattern",
+        "--load-interest-pattern-path",
+        type=Path,
+        help=(
+            "load validated Person C E_rois.json files from a prior result "
+            "directory instead of running Person C"
+        ),
+    )
+    parser.add_argument(
+        "--max_roi_dxitem_inputs_per_forward",
+        "--max-roi-dxitem-inputs-per-forward",
+        dest="max_roi_dxitem_inputs_per_forward",
+        type=full_pipeline._positive_max_roi_dxitem_inputs_per_forward,
+        help="override Person E's forward-input limit; default: read config",
+    )
+    parser.add_argument(
+        "--pass-to-hpc-clee",
         action="store_true",
-        help="ignore an existing E_rois.json and rerun Person C",
+        help="stop after H and emit an explicit handoff for HPC Person E",
     )
     args = parser.parse_args()
+
+    load_interest_pattern_root = None
+    if args.load_interest_pattern_path is not None:
+        load_interest_pattern_root = (
+            args.load_interest_pattern_path.expanduser().resolve()
+        )
+        if not load_interest_pattern_root.is_dir():
+            raise ValueError(
+                "--load-interest-pattern-path must be an existing directory: "
+                f"{load_interest_pattern_root}"
+            )
 
     executor = args.executor or (
         "docker" if args.profile == "production" else "local"
     )
     if args.profile == "production" and executor != "docker":
         raise ValueError("The production CE profile requires --executor docker")
+    if args.pass_to_hpc_clee and args.profile != "production":
+        raise ValueError("--pass-to-hpc-clee requires --profile production")
+    if (
+        executor == "local"
+        and args.max_roi_dxitem_inputs_per_forward is not None
+    ):
+        raise ValueError(
+            "--max_roi_dxitem_inputs_per_forward requires docker"
+        )
+    if (
+        args.pass_to_hpc_clee
+        and args.max_roi_dxitem_inputs_per_forward is not None
+    ):
+        raise ValueError(
+            "--pass-to-hpc-clee cannot be combined with a local Person E "
+            "max override; the HPC handoff is fixed at 500"
+        )
 
     configs, _ = _load_profile_configs(args.profile)
     interest_pattern_settings = full_pipeline._load_interest_pattern_settings(
@@ -399,8 +448,27 @@ def main() -> None:
         histologic_mapping, mapping_provenance = {}, None
 
     case_list_path = resolve_run_path(args.case_list)
+    data_prefix_path = full_pipeline._resolve_data_prefix_path(
+        args.data_prefix_path
+    )
     artifacts = resolve_run_path(args.artifacts)
     artifacts.mkdir(parents=True, exist_ok=True)
+    clee_runtime_config, clee_configuration = (
+        full_pipeline._prepare_clee_runtime_config(
+            configs["clee"],
+            args.max_roi_dxitem_inputs_per_forward,
+            artifacts,
+            materialize=executor == "docker" or args.pass_to_hpc_clee,
+        )
+    )
+    if args.pass_to_hpc_clee:
+        assert clee_runtime_config is not None
+        if clee_configuration[
+            "effective_max_roi_dxitem_inputs_per_forward"
+        ] != 500:
+            raise ValueError(
+                "--pass-to-hpc-clee requires the Person E config default to be 500"
+            )
     source = load_case_list_input(case_list_path)
 
     requested = set(args.case_ids or [])
@@ -408,11 +476,31 @@ def main() -> None:
     unknown = requested - known
     if unknown:
         raise ValueError(f"Unknown --case-id values: {sorted(unknown)}")
+    selected_case_count = sum(
+        not requested or case["case_id"] in requested
+        for case in source["case_list"]
+    )
+    if args.pass_to_hpc_clee:
+        for raw_case in source["case_list"]:
+            if requested and raw_case["case_id"] not in requested:
+                continue
+            pending_i = (
+                artifacts
+                / "cases"
+                / full_pipeline._case_directory_name(raw_case["case_id"])
+                / "I_selected_rois.json"
+            )
+            if pending_i.exists():
+                raise FileExistsError(
+                    "Refusing to create a CLEE handoff over an existing Person E "
+                    f"artifact: {pending_i}. Use a fresh --artifacts directory."
+                )
 
     LOGS.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     log_path = LOGS / f"CEpipeline-{args.profile}-{stamp}.log"
     completed_cases: list[dict[str, Any]] = []
+    passed_cases: list[dict[str, Any]] = []
     skipped_cases: list[dict[str, Any]] = []
     execution_records: list[dict[str, Any]] = []
     bridge_records: list[dict[str, Any]] = []
@@ -427,8 +515,15 @@ def main() -> None:
                     "profile": args.profile,
                     "executor": executor,
                     "case_list": sibling_logical_path(case_list_path),
+                    "data_prefix_path": str(data_prefix_path),
+                    "clee_configuration": clee_configuration,
+                    "pass_to_hpc_clee": args.pass_to_hpc_clee,
                     "visual_attributes_used": False,
-                    "force_interest_pattern": args.force_interest_pattern,
+                    "load_interest_pattern_path": (
+                        str(load_interest_pattern_root)
+                        if load_interest_pattern_root is not None
+                        else None
+                    ),
                 },
                 ensure_ascii=False,
             )
@@ -453,14 +548,16 @@ def main() -> None:
             h_path = case_artifacts / "H_ce_direct.json"
             i_path = case_artifacts / "I_selected_rois.json"
             external_wsi_mounts = (
-                full_pipeline._external_wsi_mounts(raw_case, case_list_path)
+                full_pipeline._external_wsi_mounts(
+                    raw_case, data_prefix_path
+                )
                 if executor == "docker"
                 else []
             )
             materialized_source = full_pipeline._materialize_case(
                 source,
                 raw_case,
-                case_list_path,
+                data_prefix_path,
                 executor=executor,
             )
             write_case_list_input(materialized_source, case_input)
@@ -473,25 +570,25 @@ def main() -> None:
                 ("interest_pattern", [case_input], e_path),
             ):
                 record = None
-                if stage == "interest_pattern":
-                    if args.force_interest_pattern:
-                        message = (
-                            f"case {case_id}: --force-interest-pattern set; "
-                            "running Person C"
-                        )
-                        print(message, flush=True)
-                        log.write(message + "\n")
-                        log.flush()
-                    else:
-                        record = full_pipeline.reuse_interest_pattern_artifact(
-                            output,
-                            materialized_source,
-                            raw_case,
-                            case_list_path,
-                            configs[stage],
-                            interest_pattern_settings,
-                            log=log,
-                        )
+                if (
+                    stage == "interest_pattern"
+                    and load_interest_pattern_root is not None
+                ):
+                    source_e = full_pipeline._resolve_loaded_interest_pattern_path(
+                        load_interest_pattern_root,
+                        directory_name,
+                        allow_direct_artifact=selected_case_count == 1,
+                    )
+                    record = full_pipeline.load_interest_pattern_artifact(
+                        source_e,
+                        output,
+                        materialized_source,
+                        raw_case,
+                        data_prefix_path,
+                        configs[stage],
+                        interest_pattern_settings,
+                        log=log,
+                    )
                 try:
                     if record is None:
                         record = full_pipeline.run_component(
@@ -574,51 +671,92 @@ def main() -> None:
             )
             log.flush()
 
-            clee_record = full_pipeline.run_component(
-                "clee",
-                [d_path, h_path],
-                i_path,
-                configs["clee"],
-                executor=executor,
-                log=log,
-                external_wsi_mounts=external_wsi_mounts,
-            )
-            clee_record["case_id"] = case_id
-            case_execution.append(clee_record)
-            execution_records.append(clee_record)
+            if not args.pass_to_hpc_clee:
+                clee_record = full_pipeline.run_component(
+                    "clee",
+                    [d_path, h_path],
+                    i_path,
+                    configs["clee"],
+                    executor=executor,
+                    log=log,
+                    external_wsi_mounts=external_wsi_mounts,
+                    runtime_config=clee_runtime_config,
+                    max_roi_dxitem_inputs_per_forward=clee_configuration[
+                        "effective_max_roi_dxitem_inputs_per_forward"
+                    ],
+                )
+                clee_record["case_id"] = case_id
+                case_execution.append(clee_record)
+                execution_records.append(clee_record)
 
-            completed_cases.append(
-                {
-                    "case_id": case_id,
-                    "case_input_path": case_input.relative_to(
-                        artifacts
-                    ).as_posix(),
-                    "dx_pairs_path": d_path.relative_to(artifacts).as_posix(),
-                    "rois_path": e_path.relative_to(artifacts).as_posix(),
-                    "ce_bridge_path": h_path.relative_to(artifacts).as_posix(),
-                    "selected_rois_path": i_path.relative_to(
-                        artifacts
-                    ).as_posix(),
-                    "elapsed_seconds": round(
-                        sum(
-                            item["elapsed_seconds"]
-                            for item in case_execution
-                        )
-                        + bridge_record["elapsed_seconds"],
-                        3,
-                    ),
-                }
-            )
+            case_result = {
+                "case_id": case_id,
+                "case_input_path": case_input.relative_to(
+                    artifacts
+                ).as_posix(),
+                "dx_pairs_path": d_path.relative_to(artifacts).as_posix(),
+                "rois_path": e_path.relative_to(artifacts).as_posix(),
+                "ce_bridge_path": h_path.relative_to(artifacts).as_posix(),
+                "elapsed_seconds": round(
+                    sum(
+                        item["elapsed_seconds"]
+                        for item in case_execution
+                    )
+                    + bridge_record["elapsed_seconds"],
+                    3,
+                ),
+            }
+            if args.pass_to_hpc_clee:
+                passed_case = full_pipeline.build_clee_handoff_case(
+                    artifacts=artifacts,
+                    case_id=case_id,
+                    d_path=d_path,
+                    h_path=h_path,
+                    i_path=i_path,
+                    external_wsi_mounts=external_wsi_mounts,
+                    data_prefix_path=data_prefix_path,
+                )
+                passed_case.update(case_result)
+                passed_cases.append(passed_case)
+            else:
+                case_result["selected_rois_path"] = i_path.relative_to(
+                    artifacts
+                ).as_posix()
+                completed_cases.append(case_result)
+
+    clee_handoff_path = None
+    if args.pass_to_hpc_clee:
+        assert clee_runtime_config is not None
+        clee_handoff_path = full_pipeline.write_clee_handoff(
+            artifacts=artifacts,
+            source_pipeline="ce-direct",
+            cases=passed_cases,
+            clee_configuration=clee_configuration,
+            clee_runtime_config=clee_runtime_config,
+        )
 
     run_manifest = {
         "pipeline": "ce-direct",
         "profile": args.profile,
         "executor": executor,
-        "force_interest_pattern": args.force_interest_pattern,
+        "data_prefix_path": str(data_prefix_path),
+        "clee_configuration": clee_configuration,
+        "pass_to_hpc_clee": args.pass_to_hpc_clee,
+        "clee_handoff": (
+            clee_handoff_path.relative_to(artifacts).as_posix()
+            if clee_handoff_path is not None
+            else None
+        ),
+        "load_interest_pattern_path": (
+            str(load_interest_pattern_root)
+            if load_interest_pattern_root is not None
+            else None
+        ),
         "visual_attributes_used": False,
         "case_list": sibling_logical_path(case_list_path),
         "log_path": sibling_logical_path(log_path),
         "completed_cases": completed_cases,
+        "passed_cases": passed_cases,
         "skipped_cases": skipped_cases,
         "component_executions": execution_records,
         "compatibility_bridges": bridge_records,
@@ -631,6 +769,7 @@ def main() -> None:
     )
     print(
         f"\nCE pipeline complete: {len(completed_cases)} completed, "
+        f"{len(passed_cases)} passed to HPC CLEE, "
         f"{len(skipped_cases)} skipped. "
         f"Run manifest: {run_manifest_path}\nLog: {log_path}"
     )

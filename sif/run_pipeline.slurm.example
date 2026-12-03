@@ -31,11 +31,13 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 reference_root="$(realpath ../reference)"
 run_root="$(realpath ../run)"
 artifacts="${WLW_ARTIFACTS:-$run_root/output/pipeline}"
+data_prefix="${WLW_DATA_PREFIX_PATH:?Set WLW_DATA_PREFIX_PATH to the HPC dataset directory}"
 
 test -d "$reference_root"
 test -d "$run_root/input/pipeline"
 test -f "$run_root/input/pipeline/cases.json"
 test -f "$run_root/input/pipeline/A_literature.json"
+test -d "$data_prefix"
 
 mkdir -p "$run_root/cache/person_d/torchinductor" "$run_root/logs" "$artifacts"
 
@@ -62,6 +64,7 @@ echo "===== production pipeline ====="
 python pipeline/run_pipeline_SIF.py \
   --profile production \
   --case-list "$run_root/input/pipeline/cases.json" \
+  --data-prefix-path "$data_prefix" \
   --literature "$run_root/input/pipeline/A_literature.json" \
   --artifacts "$artifacts" \
   "$@"

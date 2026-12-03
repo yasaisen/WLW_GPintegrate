@@ -226,7 +226,177 @@ def _validate_production_chunk_counts(documents: dict[str, dict]) -> int:
         raise ValueError(
             "Production retrieval/query chunk counts must match: " + rendered
         )
-    return next(iter(chunk_counts.values()))
+    chunk_num = next(iter(chunk_counts.values()))
+    if chunk_num < 1:
+        raise ValueError(
+            f"Production retrieval/query chunk count must be positive: {chunk_num}"
+        )
+    return chunk_num
+
+
+def _positive_chunk_num(value: str) -> int:
+    """Parse a strictly positive pipeline chunk-count override."""
+
+    try:
+        chunk_num = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("chunk_num must be an integer") from exc
+    if chunk_num < 1:
+        raise argparse.ArgumentTypeError("chunk_num must be greater than zero")
+    return chunk_num
+
+
+def _positive_max_roi_dxitem_inputs_per_forward(value: str) -> int:
+    """Parse a strictly positive Person E forward-input override."""
+
+    try:
+        maximum = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "max_roi_dxitem_inputs_per_forward must be an integer"
+        ) from exc
+    if maximum < 1:
+        raise argparse.ArgumentTypeError(
+            "max_roi_dxitem_inputs_per_forward must be greater than zero"
+        )
+    return maximum
+
+
+def _resolve_data_prefix_path(raw_path: Path) -> Path:
+    """Resolve the required host directory that CaseList WSI paths are relative to."""
+
+    resolved = raw_path.expanduser().resolve()
+    if not resolved.is_dir():
+        raise ValueError(
+            f"--data-prefix-path must be an existing directory: {resolved}"
+        )
+    return resolved
+
+
+def _prepare_clee_runtime_config(
+    config: Path,
+    requested_maximum: int | None,
+    artifacts: Path,
+    *,
+    materialize: bool,
+) -> tuple[Path | None, dict[str, Any]]:
+    """Resolve Person E's effective forward limit and optionally persist it.
+
+    Docker and SIF images carry a config copy from image-build time.  A runtime
+    config is therefore mounted over that image path even when no CLI override
+    was supplied, so the checked host config remains authoritative.
+    """
+
+    document = json.loads(config.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise ValueError(f"Person E config must be a JSON object: {config}")
+    try:
+        configured_maximum = int(document["max_roi_dxitem_inputs_per_forward"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "Person E config requires an integer "
+            "max_roi_dxitem_inputs_per_forward"
+        ) from exc
+    if configured_maximum < 1:
+        raise ValueError(
+            "Person E config max_roi_dxitem_inputs_per_forward must be positive"
+        )
+    effective_maximum = (
+        configured_maximum
+        if requested_maximum is None
+        else requested_maximum
+    )
+
+    runtime_path: Path | None = None
+    if materialize:
+        document["max_roi_dxitem_inputs_per_forward"] = effective_maximum
+        rendered = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+        config_sha256 = sha256(rendered.encode("utf-8")).hexdigest()
+        runtime_directory = resolve_run_path(artifacts / "_runtime_configs")
+        runtime_directory.mkdir(parents=True, exist_ok=True)
+        runtime_path = runtime_directory / (
+            f"clee.max-roi-dxitem-{effective_maximum}.{config_sha256[:12]}.json"
+        )
+        runtime_path.write_text(rendered, encoding="utf-8")
+    else:
+        config_sha256 = sha256(config.read_bytes()).hexdigest()
+
+    return runtime_path, {
+        "configured_max_roi_dxitem_inputs_per_forward": configured_maximum,
+        "effective_max_roi_dxitem_inputs_per_forward": effective_maximum,
+        "source": "config" if requested_maximum is None else "cli",
+        "effective_config": (
+            sibling_logical_path(runtime_path)
+            if runtime_path is not None
+            else config.relative_to(ROOT).as_posix()
+        ),
+        "effective_config_sha256": config_sha256,
+    }
+
+
+def _prepare_chunk_runtime_configs(
+    profile: str,
+    configs: Mapping[str, Path],
+    requested_chunk_num: int | None,
+    artifacts: Path,
+) -> tuple[dict[str, Path], dict[str, Any]]:
+    """Write auditable A/B configs with one effective chunk count.
+
+    Production containers carry their own config copies, which can drift from
+    the repository checkout.  The generated files are mounted read-only over
+    those image paths so the validated host config (or explicit CLI override)
+    is the value that the components actually consume.
+    """
+
+    if profile != "production":
+        if requested_chunk_num is not None:
+            raise ValueError("--chunk_num is supported only by the production profile")
+        return {}, {
+            "configured_chunk_num": None,
+            "effective_chunk_num": None,
+            "source": None,
+            "effective_configs": {},
+        }
+
+    selected_stages = ("knowledge_retrieval", "query_generation")
+    documents = {
+        stage: json.loads(configs[stage].read_text(encoding="utf-8"))
+        for stage in selected_stages
+    }
+    configured_chunk_num = _validate_production_chunk_counts(documents)
+    effective_chunk_num = (
+        configured_chunk_num if requested_chunk_num is None else requested_chunk_num
+    )
+
+    retrieval = documents["knowledge_retrieval"]["retrieval"]
+    retrieval["top_k"] = effective_chunk_num
+    retrieval["candidate_k"] = effective_chunk_num
+    retrieval["min_chunks"] = effective_chunk_num
+    documents["query_generation"]["backend"][
+        "required_chunk_count"
+    ] = effective_chunk_num
+    _validate_production_chunk_counts(documents)
+
+    runtime_directory = resolve_run_path(artifacts / "_runtime_configs")
+    runtime_directory.mkdir(parents=True, exist_ok=True)
+    runtime_configs: dict[str, Path] = {}
+    for stage in selected_stages:
+        rendered = json.dumps(documents[stage], ensure_ascii=False, indent=2) + "\n"
+        config_sha256 = sha256(rendered.encode("utf-8")).hexdigest()[:12]
+        runtime_path = runtime_directory / (
+            f"{stage}.chunk-{effective_chunk_num}.{config_sha256}.json"
+        )
+        runtime_path.write_text(rendered, encoding="utf-8")
+        runtime_configs[stage] = runtime_path
+
+    return runtime_configs, {
+        "configured_chunk_num": configured_chunk_num,
+        "effective_chunk_num": effective_chunk_num,
+        "source": "config" if requested_chunk_num is None else "cli",
+        "effective_configs": {
+            stage: sibling_logical_path(path) for stage, path in runtime_configs.items()
+        },
+    }
 
 
 def _load_profile_configs(profile: str) -> dict[str, Path]:
@@ -271,24 +441,22 @@ def _load_profile_configs(profile: str) -> dict[str, Path]:
     return configs
 
 
-def _resolve_source_wsi(raw_path: str, case_list_path: Path) -> Path:
-    """Resolve a CaseList WSI path without depending on the caller's cwd."""
+def _resolve_source_wsi(raw_path: str, data_prefix_path: Path) -> Path:
+    """Resolve one dataset-relative CaseList WSI below the required prefix."""
 
-    candidate = Path(raw_path).expanduser()
+    candidate = Path(raw_path)
     if candidate.is_absolute():
-        resolved = candidate.resolve()
-    else:
-        source_relative = (case_list_path.parent / candidate).resolve()
-        project_relative = (ROOT / candidate).resolve()
-        if source_relative.is_file():
-            resolved = source_relative
-        elif project_relative.is_file():
-            resolved = project_relative
-        else:
-            raise FileNotFoundError(
-                f"WSI path {raw_path!r} was not found relative to "
-                f"{case_list_path.parent} or {ROOT}"
-            )
+        raise ValueError(
+            "CaseList WSI paths must be relative to --data-prefix-path; "
+            f"got {raw_path!r}"
+        )
+    resolved = (data_prefix_path / candidate).resolve()
+    try:
+        resolved.relative_to(data_prefix_path)
+    except ValueError as exc:
+        raise ValueError(
+            f"CaseList WSI path escapes --data-prefix-path: {raw_path!r}"
+        ) from exc
     if not resolved.is_file():
         raise FileNotFoundError(f"WSI does not exist: {resolved}")
     return resolved
@@ -314,12 +482,12 @@ def _docker_wsi_location(resolved: Path) -> tuple[str, tuple[Path, str] | None]:
 
 def _external_wsi_mounts(
     raw_case: dict,
-    case_list_path: Path,
+    data_prefix_path: Path,
 ) -> list[tuple[Path, str]]:
     mounts: dict[str, Path] = {}
     for block in raw_case["tissue_blocks"]:
         for stain in block["stains"]:
-            resolved = _resolve_source_wsi(stain["filepath"], case_list_path)
+            resolved = _resolve_source_wsi(stain["filepath"], data_prefix_path)
             _, mount = _docker_wsi_location(resolved)
             if mount is None:
                 continue
@@ -336,7 +504,7 @@ def _external_wsi_mounts(
 def _materialize_case(
     source: dict,
     raw_case: dict,
-    case_list_path: Path,
+    data_prefix_path: Path,
     *,
     executor: str,
 ) -> dict:
@@ -356,13 +524,13 @@ def _materialize_case(
         return {"DxItem_list": source["DxItem_list"], "case_list": [case]}
     for block in case["tissue_blocks"]:
         for stain in block["stains"]:
-            resolved = _resolve_source_wsi(stain["filepath"], case_list_path)
+            resolved = _resolve_source_wsi(stain["filepath"], data_prefix_path)
             stain["filepath"], _ = _docker_wsi_location(resolved)
     return {"DxItem_list": source["DxItem_list"], "case_list": [case]}
 
 
 def _load_interest_pattern_settings(config: Path) -> dict[str, Any]:
-    """Load and fully validate Person C settings before considering reuse."""
+    """Load and fully validate Person C settings before an optional load."""
 
     from components.person_c.interest_pattern import validate_settings
 
@@ -442,22 +610,22 @@ def _reconstruct_interest_pattern_input(artifact: Mapping[str, Any]) -> dict[str
     return reconstructed
 
 
-def _validated_interest_pattern_cache(
-    output: Path,
+def _validated_interest_pattern_artifact(
+    artifact_path: Path,
     materialized_source: Mapping[str, Any],
     raw_case: Mapping[str, Any],
-    case_list_path: Path,
+    data_prefix_path: Path,
     settings: Mapping[str, Any],
 ) -> tuple[dict[str, Any] | None, str]:
-    """Return reusable E.ROIs metadata, or a human-readable miss reason."""
+    """Return validated E.ROIs metadata, or a human-readable failure reason."""
 
-    if not output.is_file():
+    if not artifact_path.is_file():
         return None, "E.ROIs does not exist"
 
     try:
-        before = output.stat()
-        artifact_bytes = output.read_bytes()
-        after = output.stat()
+        before = artifact_path.stat()
+        artifact_bytes = artifact_path.read_bytes()
+        after = artifact_path.stat()
         if (
             before.st_ino != after.st_ino
             or before.st_size != after.st_size
@@ -503,7 +671,7 @@ def _validated_interest_pattern_cache(
                     continue
                 try:
                     source_wsi = _resolve_source_wsi(
-                        stain["filepath"], case_list_path
+                        stain["filepath"], data_prefix_path
                     )
                     wsi_mtime_ns = source_wsi.stat().st_mtime_ns
                 except (OSError, ValueError) as exc:
@@ -513,44 +681,79 @@ def _validated_interest_pattern_cache(
 
     return {
         "artifact": artifact,
+        "artifact_bytes": artifact_bytes,
         "sha256": sha256(artifact_bytes).hexdigest(),
     }, "validated"
 
 
-def reuse_interest_pattern_artifact(
+def _resolve_loaded_interest_pattern_path(
+    load_root: Path,
+    directory_name: str,
+    *,
+    allow_direct_artifact: bool,
+) -> Path:
+    """Resolve one case's E.ROIs from every supported result layout."""
+
+    candidates = [
+        load_root / "cases" / directory_name / "E_rois.json",
+        load_root / directory_name / "E_rois.json",
+    ]
+    if allow_direct_artifact:
+        candidates.append(load_root / "E_rois.json")
+
+    matches = [candidate for candidate in candidates if candidate.is_file()]
+    if not matches:
+        expected = ", ".join(str(candidate) for candidate in candidates)
+        raise ValueError(
+            f"No Person C E_rois.json found for case directory "
+            f"{directory_name!r}; checked: {expected}"
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            "Ambiguous Person C result layout; more than one E_rois.json "
+            f"matches case directory {directory_name!r}: "
+            + ", ".join(str(match) for match in matches)
+        )
+    return matches[0].resolve()
+
+
+def load_interest_pattern_artifact(
+    source: Path,
     output: Path,
     materialized_source: Mapping[str, Any],
     raw_case: Mapping[str, Any],
-    case_list_path: Path,
+    data_prefix_path: Path,
     config: Path,
     settings: Mapping[str, Any],
     *,
     log: TextIO,
-) -> dict[str, Any] | None:
-    """Build a manifest execution record when an existing E can be reused."""
+) -> dict[str, Any]:
+    """Validate and materialize an explicitly requested Person C artifact."""
 
     started = time.monotonic()
-    cached, reason = _validated_interest_pattern_cache(
-        output,
+    validated, reason = _validated_interest_pattern_artifact(
+        source,
         materialized_source,
         raw_case,
-        case_list_path,
+        data_prefix_path,
         settings,
     )
     case_id = materialized_source["case_list"][0]["case_id"]
-    if cached is None:
-        message = (
-            f"case {case_id}: existing E.ROIs not reused ({reason}); "
-            "running Person C"
+    if validated is None:
+        raise ValueError(
+            f"case {case_id}: cannot load Person C artifact at {source}: {reason}"
         )
-        print(message, flush=True)
-        log.write(message + "\n")
-        log.flush()
-        return None
+
+    destination = resolve_run_path(output)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(validated["artifact_bytes"])
 
     elapsed = round(time.monotonic() - started, 3)
-    message = f"case {case_id}: reused validated E.ROIs at {output}"
-    print(f"\n=== {COMPONENTS['interest_pattern']['module']} (reused) ===", flush=True)
+    message = (
+        f"case {case_id}: loaded validated E.ROIs from {source} "
+        f"into {destination}"
+    )
+    print(f"\n=== {COMPONENTS['interest_pattern']['module']} (loaded) ===", flush=True)
     print(message, flush=True)
     log.write(message + "\n")
     log.flush()
@@ -560,11 +763,119 @@ def reuse_interest_pattern_artifact(
         "config": config.relative_to(ROOT).as_posix(),
         "image": None,
         "elapsed_seconds": elapsed,
-        "execution_status": "reused_existing_artifact",
-        "artifact_path": sibling_logical_path(output),
-        "artifact_sha256": cached["sha256"],
-        "producer": cached["artifact"]["producer"],
+        "execution_status": "loaded_existing_artifact",
+        "source_artifact_path": str(source),
+        "artifact_path": sibling_logical_path(destination),
+        "artifact_sha256": validated["sha256"],
+        "producer": validated["artifact"]["producer"],
     }
+
+
+def _sha256_file(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _portable_external_wsi_mounts(
+    mounts: list[tuple[Path, str]],
+    data_prefix_path: Path,
+) -> list[dict[str, str]]:
+    """Serialize host-specific WSI binds as dataset-prefix-relative records."""
+
+    records: list[dict[str, str]] = []
+    for source, target in mounts:
+        resolved_source = source.resolve()
+        try:
+            relative_source = resolved_source.relative_to(data_prefix_path)
+        except ValueError as exc:
+            raise ValueError(
+                f"External WSI mount is outside --data-prefix-path: {source}"
+            ) from exc
+        records.append(
+            {
+                "source_relative_path": relative_source.as_posix(),
+                "container_target": target,
+            }
+        )
+    return records
+
+
+def build_clee_handoff_case(
+    *,
+    artifacts: Path,
+    case_id: str,
+    d_path: Path,
+    h_path: Path,
+    i_path: Path,
+    external_wsi_mounts: list[tuple[Path, str]],
+    data_prefix_path: Path,
+) -> dict[str, Any]:
+    """Build one portable, checksummed Person E handoff record."""
+
+    d_artifact = json.loads(d_path.read_text(encoding="utf-8"))
+    h_artifact = json.loads(h_path.read_text(encoding="utf-8"))
+    validate_artifact(d_artifact, "D.DxPairs")
+    validate_artifact(h_artifact, "H.MatchedROIs")
+    if d_artifact["case_id"] != case_id or h_artifact["case_id"] != case_id:
+        raise ValueError(f"D/H case_id does not match handoff case {case_id!r}")
+    if i_path.exists():
+        raise FileExistsError(
+            "Refusing to create a CLEE handoff over an existing Person E "
+            f"artifact: {i_path}. Use a fresh --artifacts directory."
+        )
+    return {
+        "case_id": case_id,
+        "d_artifact": d_path.relative_to(artifacts).as_posix(),
+        "d_sha256": _sha256_file(d_path),
+        "h_artifact": h_path.relative_to(artifacts).as_posix(),
+        "h_sha256": _sha256_file(h_path),
+        "i_artifact": i_path.relative_to(artifacts).as_posix(),
+        "external_wsi_mounts": _portable_external_wsi_mounts(
+            external_wsi_mounts,
+            data_prefix_path,
+        ),
+        "status": "pending_person_e_on_hpc",
+    }
+
+
+def write_clee_handoff(
+    *,
+    artifacts: Path,
+    source_pipeline: str,
+    cases: list[dict[str, Any]],
+    clee_configuration: Mapping[str, Any],
+    clee_runtime_config: Path,
+) -> Path:
+    """Write the explicit marker accepted by the HPC-only Person E runner."""
+
+    if int(
+        clee_configuration["effective_max_roi_dxitem_inputs_per_forward"]
+    ) != 500:
+        raise ValueError("HPC CLEE handoff requires an effective maximum of 500")
+    path = artifacts / "clee_handoff.json"
+    document = {
+        "handoff_type": "WLW.PersonE.CLEE",
+        "schema_version": "1.0",
+        "status": "pending",
+        "source_pipeline": source_pipeline,
+        "source_profile": "production",
+        "source_run_manifest": "run_manifest.json",
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "clee_configuration": dict(clee_configuration),
+        "clee_runtime_config": clee_runtime_config.relative_to(
+            artifacts
+        ).as_posix(),
+        "clee_runtime_config_sha256": _sha256_file(clee_runtime_config),
+        "cases": cases,
+    }
+    path.write_text(
+        json.dumps(document, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return path
 
 
 def _reference_wsi_ids(record: dict, case: dict) -> list[str]:
@@ -683,9 +994,11 @@ def _docker_command(
     output: Path,
     config: Path,
     external_wsi_mounts: list[tuple[Path, str]],
+    runtime_config: Path | None = None,
 ) -> list[str]:
     component = COMPONENTS[stage]
     image = os.environ.get(component["image_env"], component["image"])
+    container_config = _container_config_path(config)
     command = [
         "docker",
         "run",
@@ -710,6 +1023,21 @@ def _docker_command(
             [
                 "--mount",
                 f"type=bind,source={source},target={target},readonly",
+            ]
+        )
+    if runtime_config is not None:
+        resolved_runtime_config = resolve_run_path(runtime_config)
+        if not resolved_runtime_config.is_file():
+            raise FileNotFoundError(
+                f"Runtime component config does not exist: {resolved_runtime_config}"
+            )
+        command.extend(
+            [
+                "--mount",
+                (
+                    f"type=bind,source={resolved_runtime_config},"
+                    f"target={container_config},readonly"
+                ),
             ]
         )
     if component["gpu"]:
@@ -737,7 +1065,7 @@ def _docker_command(
             "--output",
             _container_run_path(output),
             "--config",
-            _container_config_path(config),
+            container_config,
         ]
     )
     return command
@@ -749,6 +1077,7 @@ def _sif_command(
     output: Path,
     config: Path,
     external_wsi_mounts: list[tuple[Path, str]],
+    runtime_config: Path | None = None,
 ) -> list[str]:
     """Build the Singularity / Apptainer command without importing it for Docker runs."""
 
@@ -760,6 +1089,7 @@ def _sif_command(
         output,
         config,
         external_wsi_mounts,
+        runtime_config=runtime_config,
     )
 
 
@@ -843,6 +1173,9 @@ def run_component(
     executor: str,
     log: TextIO,
     external_wsi_mounts: list[tuple[Path, str]] | None = None,
+    runtime_config: Path | None = None,
+    chunk_num: int | None = None,
+    max_roi_dxitem_inputs_per_forward: int | None = None,
 ) -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
     if executor == "docker":
@@ -852,6 +1185,7 @@ def run_component(
             output,
             config,
             external_wsi_mounts or [],
+            runtime_config,
         )
     elif executor == "sif":
         command = _sif_command(
@@ -860,8 +1194,11 @@ def run_component(
             output,
             config,
             external_wsi_mounts or [],
+            runtime_config,
         )
     elif executor == "local":
+        if runtime_config is not None:
+            raise ValueError("Runtime config overrides require docker or sif")
         command = _local_command(stage, inputs, output, config)
     else:
         raise ValueError(f"Unsupported executor: {executor!r}")
@@ -869,7 +1206,7 @@ def run_component(
     started = time.monotonic()
     _run_logged(command, log)
     elapsed = round(time.monotonic() - started, 3)
-    return {
+    record = {
         "stage": stage,
         "module": COMPONENTS[stage]["module"],
         "config": config.relative_to(ROOT).as_posix(),
@@ -877,6 +1214,15 @@ def run_component(
         "elapsed_seconds": elapsed,
         "execution_status": "executed",
     }
+    if runtime_config is not None:
+        record["effective_config"] = sibling_logical_path(runtime_config)
+    if chunk_num is not None:
+        record["chunk_num"] = chunk_num
+    if max_roi_dxitem_inputs_per_forward is not None:
+        record["max_roi_dxitem_inputs_per_forward"] = (
+            max_roi_dxitem_inputs_per_forward
+        )
+    return record
 
 
 def _assert_production_literature(path: Path) -> None:
@@ -913,6 +1259,12 @@ def main(*, default_executor: str | None = None) -> None:
         help="CaseList input below the sibling run directory",
     )
     parser.add_argument(
+        "--data-prefix-path",
+        type=Path,
+        required=True,
+        help="dataset directory used to resolve every relative WSI path in CaseList",
+    )
+    parser.add_argument(
         "--literature",
         type=Path,
         default=INPUTS / "A_literature.json",
@@ -931,6 +1283,16 @@ def main(*, default_executor: str | None = None) -> None:
         help="Run only this case_id; repeat to select multiple cases",
     )
     parser.add_argument(
+        "--chunk_num",
+        "--chunk-num",
+        dest="chunk_num",
+        type=_positive_chunk_num,
+        help=(
+            "override the shared Person B retrieval and Person A generation "
+            "chunk count; default: read the production configs"
+        ),
+    )
+    parser.add_argument(
         "--has-structured-report",
         action="store_true",
         help=(
@@ -939,11 +1301,40 @@ def main(*, default_executor: str | None = None) -> None:
         ),
     )
     parser.add_argument(
-        "--force-interest-pattern",
+        "--load-interest-pattern-path",
+        type=Path,
+        help=(
+            "load validated Person C E_rois.json files from a prior result "
+            "directory instead of running Person C"
+        ),
+    )
+    parser.add_argument(
+        "--max_roi_dxitem_inputs_per_forward",
+        "--max-roi-dxitem-inputs-per-forward",
+        dest="max_roi_dxitem_inputs_per_forward",
+        type=_positive_max_roi_dxitem_inputs_per_forward,
+        help=(
+            "override Person E's forward-input limit; default: read the "
+            "selected Person E config"
+        ),
+    )
+    parser.add_argument(
+        "--pass-to-hpc-clee",
         action="store_true",
-        help="ignore an existing E_rois.json and rerun Person C",
+        help="stop after H and emit an explicit handoff for HPC Person E",
     )
     args = parser.parse_args()
+
+    load_interest_pattern_root = None
+    if args.load_interest_pattern_path is not None:
+        load_interest_pattern_root = (
+            args.load_interest_pattern_path.expanduser().resolve()
+        )
+        if not load_interest_pattern_root.is_dir():
+            raise ValueError(
+                "--load-interest-pattern-path must be an existing directory: "
+                f"{load_interest_pattern_root}"
+            )
 
     executor = args.executor or default_executor or (
         "docker" if args.profile == "production" else "local"
@@ -952,15 +1343,53 @@ def main(*, default_executor: str | None = None) -> None:
         raise ValueError(
             "The production profile requires --executor docker or --executor sif"
         )
+    if (
+        executor == "local"
+        and args.max_roi_dxitem_inputs_per_forward is not None
+    ):
+        raise ValueError(
+            "--max_roi_dxitem_inputs_per_forward requires docker or sif"
+        )
+    if args.pass_to_hpc_clee and args.profile != "production":
+        raise ValueError("--pass-to-hpc-clee requires --profile production")
+    if (
+        args.pass_to_hpc_clee
+        and args.max_roi_dxitem_inputs_per_forward is not None
+    ):
+        raise ValueError(
+            "--pass-to-hpc-clee cannot be combined with a local Person E "
+            "max override; the HPC handoff is fixed at 500"
+        )
 
     configs = _load_profile_configs(args.profile)
     interest_pattern_settings = _load_interest_pattern_settings(
         configs["interest_pattern"]
     )
     case_list_path = resolve_run_path(args.case_list)
+    data_prefix_path = _resolve_data_prefix_path(args.data_prefix_path)
     literature = resolve_run_path(args.literature)
     artifacts = resolve_run_path(args.artifacts)
     artifacts.mkdir(parents=True, exist_ok=True)
+    runtime_configs, chunk_configuration = _prepare_chunk_runtime_configs(
+        args.profile,
+        configs,
+        args.chunk_num,
+        artifacts,
+    )
+    clee_runtime_config, clee_configuration = _prepare_clee_runtime_config(
+        configs["clee"],
+        args.max_roi_dxitem_inputs_per_forward,
+        artifacts,
+        materialize=executor in {"docker", "sif"} or args.pass_to_hpc_clee,
+    )
+    if args.pass_to_hpc_clee:
+        assert clee_runtime_config is not None
+        if clee_configuration[
+            "effective_max_roi_dxitem_inputs_per_forward"
+        ] != 500:
+            raise ValueError(
+                "--pass-to-hpc-clee requires the Person E config default to be 500"
+            )
     if args.profile == "production":
         _assert_production_literature(literature)
     source = (
@@ -974,11 +1403,31 @@ def main(*, default_executor: str | None = None) -> None:
     unknown = requested - known
     if unknown:
         raise ValueError(f"Unknown --case-id values: {sorted(unknown)}")
+    selected_case_count = sum(
+        not requested or case["case_id"] in requested
+        for case in source["case_list"]
+    )
+    if args.pass_to_hpc_clee:
+        for raw_case in source["case_list"]:
+            if requested and raw_case["case_id"] not in requested:
+                continue
+            pending_i = (
+                artifacts
+                / "cases"
+                / _case_directory_name(raw_case["case_id"])
+                / "I_selected_rois.json"
+            )
+            if pending_i.exists():
+                raise FileExistsError(
+                    "Refusing to create a CLEE handoff over an existing Person E "
+                    f"artifact: {pending_i}. Use a fresh --artifacts directory."
+                )
 
     LOGS.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     log_path = LOGS / f"pipeline-{args.profile}-{stamp}.log"
     completed_cases = []
+    passed_cases: list[dict[str, Any]] = []
     skipped_cases = []
     execution_records = []
     used_directories: set[str] = set()
@@ -991,9 +1440,17 @@ def main(*, default_executor: str | None = None) -> None:
                     "profile": args.profile,
                     "executor": executor,
                     "case_list": sibling_logical_path(case_list_path),
+                    "data_prefix_path": str(data_prefix_path),
                     "literature": sibling_logical_path(literature),
                     "has_structured_report": args.has_structured_report,
-                    "force_interest_pattern": args.force_interest_pattern,
+                    "chunk_configuration": chunk_configuration,
+                    "clee_configuration": clee_configuration,
+                    "pass_to_hpc_clee": args.pass_to_hpc_clee,
+                    "load_interest_pattern_path": (
+                        str(load_interest_pattern_root)
+                        if load_interest_pattern_root is not None
+                        else None
+                    ),
                 },
                 ensure_ascii=False,
             )
@@ -1017,14 +1474,14 @@ def main(*, default_executor: str | None = None) -> None:
             h = case_artifacts / "H_matches.json"
             selected_rois = case_artifacts / "I_selected_rois.json"
             external_wsi_mounts = (
-                _external_wsi_mounts(raw_case, case_list_path)
+                _external_wsi_mounts(raw_case, data_prefix_path)
                 if executor in {"docker", "sif"}
                 else []
             )
             materialized_source = _materialize_case(
                 source,
                 raw_case,
-                case_list_path,
+                data_prefix_path,
                 executor=executor,
             )
             write_case_list_input(
@@ -1059,33 +1516,34 @@ def main(*, default_executor: str | None = None) -> None:
                 ("knowledge_retrieval", [literature, d], f),
                 ("query_generation", [d, f], g),
                 ("visual_filter", [e, g], h),
-                ("clee", [d, h], selected_rois),
             ]
+            if not args.pass_to_hpc_clee:
+                stages.append(("clee", [d, h], selected_rois))
             if not args.has_structured_report:
                 stages.insert(0, ("report_decompose", [case_input], d))
             case_execution = []
             case_skipped = False
             for stage, inputs, output in stages:
                 record = None
-                if stage == "interest_pattern":
-                    if args.force_interest_pattern:
-                        message = (
-                            f"case {case_id}: --force-interest-pattern set; "
-                            "running Person C"
-                        )
-                        print(message, flush=True)
-                        log.write(message + "\n")
-                        log.flush()
-                    else:
-                        record = reuse_interest_pattern_artifact(
-                            output,
-                            materialized_source,
-                            raw_case,
-                            case_list_path,
-                            configs[stage],
-                            interest_pattern_settings,
-                            log=log,
-                        )
+                if (
+                    stage == "interest_pattern"
+                    and load_interest_pattern_root is not None
+                ):
+                    source_e = _resolve_loaded_interest_pattern_path(
+                        load_interest_pattern_root,
+                        directory_name,
+                        allow_direct_artifact=selected_case_count == 1,
+                    )
+                    record = load_interest_pattern_artifact(
+                        source_e,
+                        output,
+                        materialized_source,
+                        raw_case,
+                        data_prefix_path,
+                        configs[stage],
+                        interest_pattern_settings,
+                        log=log,
+                    )
                 try:
                     if record is None:
                         record = run_component(
@@ -1096,6 +1554,23 @@ def main(*, default_executor: str | None = None) -> None:
                             executor=executor,
                             log=log,
                             external_wsi_mounts=external_wsi_mounts,
+                            runtime_config=(
+                                clee_runtime_config
+                                if stage == "clee"
+                                else runtime_configs.get(stage)
+                            ),
+                            chunk_num=(
+                                chunk_configuration["effective_chunk_num"]
+                                if stage in runtime_configs
+                                else None
+                            ),
+                            max_roi_dxitem_inputs_per_forward=(
+                                clee_configuration[
+                                    "effective_max_roi_dxitem_inputs_per_forward"
+                                ]
+                                if stage == "clee"
+                                else None
+                            ),
                         )
                 except subprocess.CalledProcessError as exc:
                     skip_error = _skippable_case_error(stage, exc)
@@ -1135,26 +1610,74 @@ def main(*, default_executor: str | None = None) -> None:
             if case_skipped:
                 continue
 
-            completed_cases.append(
-                {
-                    "case_id": case_id,
-                    "case_input_path": case_input.relative_to(artifacts).as_posix(),
-                    "selected_rois_path": selected_rois.relative_to(artifacts).as_posix(),
-                    "elapsed_seconds": round(
-                        sum(item["elapsed_seconds"] for item in case_execution), 3
-                    ),
-                }
-            )
+            if args.pass_to_hpc_clee:
+                passed_case = build_clee_handoff_case(
+                    artifacts=artifacts,
+                    case_id=case_id,
+                    d_path=d,
+                    h_path=h,
+                    i_path=selected_rois,
+                    external_wsi_mounts=external_wsi_mounts,
+                    data_prefix_path=data_prefix_path,
+                )
+                passed_case["case_input_path"] = case_input.relative_to(
+                    artifacts
+                ).as_posix()
+                passed_case["elapsed_seconds_before_handoff"] = round(
+                    sum(item["elapsed_seconds"] for item in case_execution), 3
+                )
+                passed_cases.append(passed_case)
+            else:
+                completed_cases.append(
+                    {
+                        "case_id": case_id,
+                        "case_input_path": case_input.relative_to(
+                            artifacts
+                        ).as_posix(),
+                        "selected_rois_path": selected_rois.relative_to(
+                            artifacts
+                        ).as_posix(),
+                        "elapsed_seconds": round(
+                            sum(item["elapsed_seconds"] for item in case_execution),
+                            3,
+                        ),
+                    }
+                )
+
+    clee_handoff_path = None
+    if args.pass_to_hpc_clee:
+        assert clee_runtime_config is not None
+        clee_handoff_path = write_clee_handoff(
+            artifacts=artifacts,
+            source_pipeline="full",
+            cases=passed_cases,
+            clee_configuration=clee_configuration,
+            clee_runtime_config=clee_runtime_config,
+        )
 
     run_manifest = {
         "profile": args.profile,
         "executor": executor,
+        "data_prefix_path": str(data_prefix_path),
         "has_structured_report": args.has_structured_report,
-        "force_interest_pattern": args.force_interest_pattern,
+        "chunk_configuration": chunk_configuration,
+        "clee_configuration": clee_configuration,
+        "pass_to_hpc_clee": args.pass_to_hpc_clee,
+        "clee_handoff": (
+            clee_handoff_path.relative_to(artifacts).as_posix()
+            if clee_handoff_path is not None
+            else None
+        ),
+        "load_interest_pattern_path": (
+            str(load_interest_pattern_root)
+            if load_interest_pattern_root is not None
+            else None
+        ),
         "case_list": sibling_logical_path(case_list_path),
         "literature_artifact": sibling_logical_path(literature),
         "log_path": sibling_logical_path(log_path),
         "completed_cases": completed_cases,
+        "passed_cases": passed_cases,
         "skipped_cases": skipped_cases,
         "executions": execution_records,
         "completed_utc": datetime.now(timezone.utc).isoformat(),
@@ -1165,6 +1688,7 @@ def main(*, default_executor: str | None = None) -> None:
     )
     print(
         f"\nPipeline complete: {len(completed_cases)} completed, "
+        f"{len(passed_cases)} passed to HPC CLEE, "
         f"{len(skipped_cases)} skipped. "
         f"Run manifest: {run_manifest_path}\nLog: {log_path}"
     )

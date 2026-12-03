@@ -14,7 +14,7 @@ documents the same shape. Reference paths must stay below sibling
 | `backend.model.weight_path` | Parent directory of `medgemma-1.5-4b-it` and, by default, the embedding catalog named by the checkpoint config. |
 | `backend.model.embedding_path` | Optional explicit manifest-backed embedding catalog directory. `null` resolves its basename below `weight_path`. |
 | `image_root` | Base for relative WSI or ROI image paths. Absolute artifact paths do not use it. |
-| `max_roi_dxitem_inputs_per_forward` | Positive hierarchical chunk limit. It never samples or drops ROIs and does not change the layer-wide KM2 scope. |
+| `max_roi_dxitem_inputs_per_forward` | Positive hierarchical chunk limit. Production defaults to the checkpoint-compatible value `500`. It never samples or drops ROIs and does not change the layer-wide KM2 scope. |
 
 Evidence selection is fixed to exact one-dimensional two-medoids (`km2_v1`),
 with no Top-K cap and no fallback. It has no configurable threshold policy.

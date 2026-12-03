@@ -35,9 +35,13 @@ lab_23/
 ```text
 run/input/pipeline/
 ├── cases.json                       # 多案例 CaseListInput
-├── A_literature.json                # 可由 prepare_literature 產生
-└── *.mrxs / *.svs / ...             # cases.json 所引用的 WSI
+└── A_literature.json                # 可由 prepare_literature 產生
 ```
+
+`cases.json` 的每個 WSI `filepath` 必須是 dataset 根目錄以下的相對路徑，例如
+`BRACS/BRACS_WSI/test/.../BRACS_1411.svs`。所有讀取 CaseList 的 pipeline 都要求
+`--data-prefix-path`，本機正式資料的 prefix 為
+`/media/yasaisen/NAS8/for_research/datasets`，HPC 則為 `/work/misaka13/datasets`。
 
 各元件需要的權重與參照檔放在 `reference/person_a/` 至 `reference/person_e/`。完整檔名、版本、
 SHA-256 與授權資訊記錄在各元件的 `external-assets.yaml`；這些大型或受控資產不會被包進 Git 或
@@ -57,10 +61,11 @@ production profile 會由 `reference/person_b/rag_database` 建立
 ### 3. 執行完整 production pipeline
 
 ```bash
-python pipeline/run_pipeline.py
+python pipeline/run_pipeline.py \
+  --data-prefix-path /media/yasaisen/NAS8/for_research/datasets
 ```
 
-無參數時預設為 `production`。Runner 會使用 Docker、唯讀掛載 `/reference`、可寫掛載 `/run`，
+Profile 無參數時預設為 `production`，但 dataset prefix 必須明確提供。Runner 會使用 Docker、唯讀掛載 `/reference`、可寫掛載 `/run`，
 逐案執行六個 stage。成功後可在以下位置查看結果：
 
 ```text
@@ -80,19 +85,31 @@ run/output/pipeline/
 完整 stdout/stderr 會另存於 `run/logs/pipeline-production-<timestamp>.log`。`run_manifest.json` 記錄
 完成案例、每個 stage 使用的 config、Docker image 與執行時間，是確認一次正式 run 是否完整的第一個入口。
 
-每次執行時，runner 會先檢查同一輸出位置
-`<artifacts>/cases/<case_id>/E_rois.json`。只有檔案通過 `E.ROIs` schema、仍是未經下游修改的
-Person C 輸出、案例輸入與目前 materialized CaseList 完全相同、Person C 版本及 ROI 模型參數相同，且原始
-H&E WSI 不比 E 新時，才會略過 WSI Interest Pattern Extraction 並直接重用。驗證失敗或無法確認時會在
-log 記錄原因並正常重跑 Person C；其他 stages 仍照常執行。`run_manifest.json` 中的該 stage 會以
-`execution_status: "reused_existing_artifact"` 標示，並記錄 E 的路徑、SHA-256 與 producer。
-
-這套行為同時適用於 `run_pipeline.py`、`run_CDEpipeline.py`、`run_CEpipeline.py`；
-`run_pipeline_SIF.py` 透過主 runner 也會套用。若要忽略現有 E 並強制重新擷取：
+每次執行時，runner 預設都會重新執行 Person C；即使本次輸出位置已經有
+`<artifacts>/cases/<case_id>/E_rois.json`，也不會自動重用。若要明確載入先前的 Person C 結果，使用：
 
 ```bash
-python pipeline/run_pipeline.py --force-interest-pattern
+python pipeline/run_pipeline.py \
+  --data-prefix-path /media/yasaisen/NAS8/for_research/datasets \
+  --load-interest-pattern-path ../run/output/previous-pipeline
 ```
+
+載入目錄可採以下任一布局：
+
+```text
+<path>/cases/<case_id>/E_rois.json
+<path>/<case_id>/E_rois.json
+<path>/E_rois.json                 # 本次只執行一個 case 時
+```
+
+載入前會確認檔案通過 `E.ROIs` schema、仍是未經下游修改的 Person C 輸出、案例輸入與目前
+materialized CaseList 完全相同、Person C 版本及 ROI 模型參數相同，且原始 H&E WSI 不比 E 新。
+任何 case 缺檔、同時符合多種布局，或驗證失敗時，pipeline 都會直接報錯中止，不會回退成重跑 Person C。
+通過驗證的 E 會複製到本次 artifacts 目錄；`run_manifest.json` 中的該 stage 以
+`execution_status: "loaded_existing_artifact"` 標示，並記錄來源、目的路徑、SHA-256 與 producer。
+
+這套行為同時適用於 `run_pipeline.py`、`run_CDEpipeline.py`、`run_CEpipeline.py`；
+`run_pipeline_SIF.py` 透過主 runner 也會套用。
 
 此檢查使用 WSI 路徑與修改時間，不會為大型 WSI 額外計算完整 SHA-256；若檔案內容被替換但刻意保留舊的
 修改時間，runner 無法只靠現有 E provenance 偵測。
@@ -100,8 +117,59 @@ python pipeline/run_pipeline.py --force-interest-pattern
 只執行指定案例時，可重複使用 `--case-id`：
 
 ```bash
-python pipeline/run_pipeline.py --case-id S1202317
+python pipeline/run_pipeline.py \
+  --data-prefix-path /media/yasaisen/NAS8/for_research/datasets \
+  --case-id S1202317
 ```
+
+production 預設從 Person B／Person A config 讀取共同的 chunk 數量（目前為 3）。若要在不改寫
+config 的情況下進行其他 chunk 數量實驗，可在完整 pipeline 或 AB pipeline 指定：
+
+```bash
+python pipeline/run_pipeline.py \
+  --data-prefix-path /media/yasaisen/NAS8/for_research/datasets \
+  --chunk_num=5
+python pipeline/run_ABpipeline.py \
+  --data-prefix-path /media/yasaisen/NAS8/for_research/datasets \
+  --chunk_num=5
+```
+
+Runner 會同步設定 Person B 的 `top_k`、`candidate_k`、`min_chunks`，以及 Person A 的
+`required_chunk_count`。實際生效的 config 會保存於該次輸出目錄的 `_runtime_configs/`，並記錄在
+`run_manifest.json`；CE/CDE pipeline 不使用此參數。`--chunk-num 5` 亦為等價寫法。
+
+Person E production config 的正常值是 `max_roi_dxitem_inputs_per_forward=500`。完整、CDE、CE pipeline
+未指定參數時會讀取此 config；本機 VRAM 不足時可只覆寫該次執行：
+
+```bash
+python pipeline/run_pipeline.py \
+  --data-prefix-path /media/yasaisen/NAS8/for_research/datasets \
+  --max_roi_dxitem_inputs_per_forward=8
+```
+
+Runner 會把有效 Person E config 保存於 `_runtime_configs/` 並掛載進 container；原始 config 不會被改成 8。
+
+若要把 Person E 留給 HPC，以新的輸出目錄執行：
+
+```bash
+python pipeline/run_pipeline.py \
+  --data-prefix-path /media/yasaisen/NAS8/for_research/datasets \
+  --artifacts ../run/output/pipeline-for-hpc \
+  --pass-to-hpc-clee
+```
+
+流程會停在 H，產生 `clee_handoff.json`，並拒絕覆蓋既有的 `I_selected_rois.json`。把該結果目錄、
+相同的 dataset 相對結構與 Person E reference/SIF 傳至 HPC 後執行：
+
+```bash
+python pipeline/run_Epipeline_SIF.py \
+  --load-passing-result-path ../run/output/pipeline-for-hpc \
+  --data-prefix-path /work/misaka13/datasets
+```
+
+E-only runner 只接受由 `--pass-to-hpc-clee` 明確產生的 handoff，會以 500 完成 Person E，將 I 寫回
+各案目錄，並另存 `E_run_manifest.json`。這套 handoff 同樣適用於 `run_CDEpipeline.py` 與
+`run_CEpipeline.py`。
 
 ## 框架如何運作
 
@@ -159,8 +227,9 @@ Person B 負責兩件事：
 - `components.person_b.knowledge_retrieval`：依 D 的診斷項目進行 dense retrieval，產生 `F.Chunks`。
 
 目前 production 使用 `reference/person_b/rag_database`、固定的 knowledge base 與 MedEmbed embedding
-model；每個有支援的診斷項目取 top-5 chunks，交給 Person A 的 soft-prompt 模型。現有
-soft-prompt checkpoint 原先以 3-chunk 假設交付，5-chunk 重用屬實驗設定，必須另行評估輸出品質。
+model；每個有支援的診斷項目預設取 top-3 chunks，交給 Person A 的 soft-prompt 模型。現有
+soft-prompt checkpoint 原先以 3-chunk 假設交付；透過 `--chunk_num` 改用其他數量屬實驗設定，必須
+另行評估輸出品質。
 
 詳細資產與檢索設定請見 [Person B README](components/person_b/README.md)。
 
@@ -255,7 +324,9 @@ Example profile 用合成資料檢查 contract 與編排，不載入正式模型
 mkdir -p ../run/input/pipeline
 cp integration/fixtures/input/cases.example.json ../run/input/pipeline/cases.json
 python pipeline/run_prepare_literature.py --profile example
-python pipeline/run_pipeline.py --profile example
+python pipeline/run_pipeline.py \
+  --profile example \
+  --data-prefix-path ../run/input/pipeline
 ```
 
 這組命令會改寫 sibling `run/input/pipeline/` 的 example artifact；若該目錄已有正式輸入，請先備份或

@@ -14,12 +14,13 @@ D and F must share `case_id`. F chunks are joined to a diagnosis by
 ## Backends
 
 - `example`: deterministic public contract fixture.
-- `learnable_soft_prompt`: run Gemma with the mounted Stage 2 `.pt`; use exactly
-  five F chunks for each mapped Histologic Type.
+- `learnable_soft_prompt`: run Gemma with the mounted Stage 2 `.pt`; production
+  uses exactly three F chunks for each mapped Histologic Type by default.
 
 The delivered checkpoint does not encode a chunk-count field and was originally
-integrated under a three-chunk assumption. Reusing it with the current five-chunk
-profile is an experimental inference setting, not evidence of five-chunk training.
+integrated under a three-chunk assumption. Reusing it with a different
+`--chunk_num` is an experimental inference setting, not evidence of training at
+that chunk count.
 
 The learned backend emits every canonical visual option with one condition:
 `Must_True`, `Must_False`, `High_Possibly_True`, `Low_Possibly_True`,
@@ -65,7 +66,7 @@ See [LOCAL_MODELS.md](LOCAL_MODELS.md) for the exact preparation policy.
 Person B only needs to provide schema-valid F chunks containing `dx_pair_id`,
 `chunk_id`, and non-empty `text`. Person A does not import Person B code.
 Chunks for each DxPair are ordered by ascending `retrieval_rank`; the learned
-backend uses the configured top N (currently five). Duplicate `chunk_id`,
+backend uses the configured top N (three in production by default). Duplicate `chunk_id`,
 duplicate rank within one DxPair, or a chunk whose `dx_pair_id` is absent from
 D is rejected. G records the selected IDs and ranks in provenance.
 
@@ -109,7 +110,7 @@ CPU offload and overhead; hardware minima remain unverified.
 
 - Local model files match the fixed tree manifest before any Transformers load.
 - D and F pass their schemas and share `case_id`.
-- Each mapped Histologic Type has at least five matching F chunks.
+- Each mapped Histologic Type has at least the configured number of matching F chunks.
 - F has unique chunk IDs and unique retrieval ranks per DxPair, with no foreign
   `dx_pair_id` values.
 - Query `dx_pair_id` and `chunk_ids` identify the actual inputs used.
