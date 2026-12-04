@@ -1,4 +1,4 @@
-"""Run the report-decompose -> Person C -> Person D -> Person E pipeline.
+"""Run the report/structured-report -> Person C -> Person D -> Person E pipeline.
 
 Literature retrieval and learned visual-condition generation are deliberately
 omitted.  Instead, this runner adapts the fixed type-level diagnostic criteria
@@ -475,6 +475,14 @@ def main() -> None:
         help="Run only this case_id; repeat to select multiple cases",
     )
     parser.add_argument(
+        "--has-structured-report",
+        action="store_true",
+        help=(
+            "skip report_decompose and build D.DxPairs from each case's "
+            "structured_report.DxItems"
+        ),
+    )
+    parser.add_argument(
         "--load-interest-pattern-path",
         type=Path,
         help=(
@@ -564,7 +572,11 @@ def main() -> None:
             raise ValueError(
                 "--pass-to-hpc-clee requires the Person E config default to be 500"
             )
-    source = load_case_list_input(case_list_path)
+    source = (
+        full_pipeline._load_structured_case_list_input(case_list_path)
+        if args.has_structured_report
+        else load_case_list_input(case_list_path)
+    )
 
     requested = set(args.case_ids or [])
     known = {case["case_id"] for case in source["case_list"]}
@@ -611,6 +623,7 @@ def main() -> None:
                     "executor": executor,
                     "case_list": sibling_logical_path(case_list_path),
                     "data_prefix_path": str(data_prefix_path),
+                    "has_structured_report": args.has_structured_report,
                     "clee_configuration": clee_configuration,
                     "pass_to_hpc_clee": args.pass_to_hpc_clee,
                     "condition_generation_model_used": False,
@@ -661,12 +674,35 @@ def main() -> None:
             write_case_list_input(materialized_source, case_input)
 
             print(f"\n##### case {case_id} #####", flush=True)
+            if args.has_structured_report:
+                print(
+                    "\n=== structured report -> D.DxPairs "
+                    "(report_decompose skipped) ===",
+                    flush=True,
+                )
+                write_artifact(
+                    full_pipeline._build_structured_report_artifact(
+                        materialized_source,
+                        raw_case["structured_report"],
+                        case_list_path,
+                    ),
+                    d_path,
+                    "D.DxPairs",
+                )
+                log.write(
+                    f"case {case_id}: built D.DxPairs from structured_report; "
+                    "report_decompose skipped\n"
+                )
+                log.flush()
+
             case_execution: list[dict[str, Any]] = []
             case_skipped = False
-            for stage, inputs, output in (
-                ("report_decompose", [case_input], d_path),
-                ("interest_pattern", [case_input], e_path),
-            ):
+            initial_stages = [("interest_pattern", [case_input], e_path)]
+            if not args.has_structured_report:
+                initial_stages.insert(
+                    0, ("report_decompose", [case_input], d_path)
+                )
+            for stage, inputs, output in initial_stages:
                 record = None
                 if (
                     stage == "interest_pattern"
@@ -858,6 +894,7 @@ def main() -> None:
         "profile": args.profile,
         "executor": executor,
         "data_prefix_path": str(data_prefix_path),
+        "has_structured_report": args.has_structured_report,
         "clee_configuration": clee_configuration,
         "pass_to_hpc_clee": args.pass_to_hpc_clee,
         "clee_handoff": (

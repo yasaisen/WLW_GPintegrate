@@ -18,6 +18,7 @@ COPY contracts /app/contracts
 COPY components/person_d/*.py components/person_d/*.json components/person_d/component.yaml \
      /app/components/person_d/
 COPY components/person_d/configs /app/components/person_d/configs
+COPY pipeline/run_Dpipeline.py /app/pipeline/
 RUN touch /app/components/__init__.py
 # torch derives the default inductor cache from the user name, which fails for a UID without a
 # passwd entry (integration/compose.yaml runs as LOCAL_UID). torch only creates this empty

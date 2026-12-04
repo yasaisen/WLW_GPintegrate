@@ -7,10 +7,11 @@ Two source layouts are accepted:
   ``case_list[].tissue_blocks[].stains[].roi_list[].main_info.roi_path``;
 * a flat golden-dataset array whose ROI pixels are at ``[].img_path``.
 
-The source documents are adapted in memory to one contract-valid ``E.ROIs``
-artifact per case.  PLIP and CONCH are loaded once for the whole invocation,
-and one ``J_attributes.json`` is written per case.  Person D's matching stage
-is deliberately not imported or executed.
+The public CLI always launches the pinned Person D Docker environment.  The
+source documents are adapted in that container to one contract-valid
+``E.ROIs`` artifact per case.  PLIP and CONCH are loaded once for the whole
+invocation, and one ``J_attributes.json`` is written per case.  Person D's
+matching stage is deliberately not imported or executed.
 """
 
 from __future__ import annotations
@@ -30,19 +31,24 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from PIL import Image
-
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from contracts.paths import RUN_ROOT, resolve_component_config_path, resolve_run_path
+from contracts.paths import (
+    REFERENCE_ROOT,
+    RUN_ROOT,
+    resolve_component_config_path,
+    resolve_run_path,
+    sibling_logical_path,
+)
 from contracts.runtime import validate_artifact
 
 
 DEFAULT_ARTIFACTS = RUN_ROOT / "output" / "Dpipeline"
 DEFAULT_CONFIG = ROOT / "components/person_d/configs/native.extraction_eval.json"
+DEFAULT_DOCKER_IMAGE = "wlw/person-d:0.4.0-lab24-production"
+LOGS = RUN_ROOT / "logs"
 ADAPTER_PRODUCER = "pipeline/person-d-roi-input-adapter:1.0.0"
 SELECTION_REASON = "external_roi_supplied_for_visual_attribute_extraction"
 INPUT_FORMAT_DYNAMIC = "dynamic_metadata"
@@ -139,6 +145,8 @@ def _resolve_image_path(raw_path: Any, source_path: Path, *, context: str) -> Pa
 
 
 def _image_size(path: Path, *, context: str) -> tuple[int, int]:
+    from PIL import Image
+
     try:
         with Image.open(path) as image:
             width, height = image.size
@@ -582,7 +590,9 @@ def prepare_input(path: Path) -> PreparedInput:
 class DirectCropReader:
     """Read only the complete ROI crop named by the adapted E artifact."""
 
-    def read(self, stain: Mapping[str, Any], roi: Mapping[str, Any]) -> Image.Image:
+    def read(self, stain: Mapping[str, Any], roi: Mapping[str, Any]) -> Any:
+        from PIL import Image
+
         del stain
         raw_path = roi["main_info"]["roi_path"]
         path = Path(str(raw_path)).expanduser().resolve()
@@ -648,6 +658,9 @@ def execute_prepared_inputs(
     extractor_factory: Callable[[], Any],
     requested_case_ids: set[str] | None = None,
     force: bool = False,
+    execution_environment: str = "in-process",
+    environment_artifact: str | None = None,
+    log_path: str | None = None,
 ) -> dict[str, Any]:
     """Extract selected cases, sharing exactly one lazily-created extractor."""
 
@@ -744,6 +757,9 @@ def execute_prepared_inputs(
         "schema_version": "1.0",
         "pipeline": "person-d-visual-attribute-extraction-only",
         "matching_filter_executed": False,
+        "executor": execution_environment,
+        "environment_artifact": environment_artifact,
+        "log_path": log_path,
         "config_mode": config["mode"],
         "component_version": component_version,
         "started_utc": started_at,
@@ -773,6 +789,199 @@ def execute_prepared_inputs(
     }
     _atomic_write_json(artifacts / "run_manifest.json", manifest)
     return manifest
+
+
+def _declared_image_paths(source_path: Path) -> tuple[Path, ...]:
+    """Resolve the ROI files needed to construct read-only Docker mounts."""
+
+    document = _load_json(source_path)
+    input_format = detect_input_format(document)
+    paths: list[Path] = []
+    if input_format == INPUT_FORMAT_DYNAMIC:
+        assert isinstance(document, Mapping)
+        for case_index, raw_case in enumerate(document["case_list"]):
+            if not isinstance(raw_case, Mapping):
+                raise ValueError(f"Dynamic case_list[{case_index}] must be an object")
+            for block_index, raw_block in enumerate(raw_case.get("tissue_blocks", [])):
+                if not isinstance(raw_block, Mapping):
+                    raise ValueError(
+                        f"Dynamic case_list[{case_index}] block {block_index} "
+                        "must be an object"
+                    )
+                for stain_index, raw_stain in enumerate(raw_block.get("stains", [])):
+                    if not isinstance(raw_stain, Mapping):
+                        raise ValueError(
+                            f"Dynamic case_list[{case_index}] stain {stain_index} "
+                            "must be an object"
+                        )
+                    for roi_index, raw_roi in enumerate(raw_stain.get("roi_list", [])):
+                        if not isinstance(raw_roi, Mapping):
+                            raise ValueError(
+                                f"Dynamic case_list[{case_index}] ROI {roi_index} "
+                                "must be an object"
+                            )
+                        main_info = raw_roi.get("main_info")
+                        if not isinstance(main_info, Mapping):
+                            raise ValueError(
+                                f"Dynamic case_list[{case_index}] ROI {roi_index} "
+                                "requires main_info"
+                            )
+                        paths.append(
+                            _resolve_image_path(
+                                main_info.get("roi_path"),
+                                source_path,
+                                context=(
+                                    f"Dynamic case_list[{case_index}] ROI {roi_index}"
+                                ),
+                            )
+                        )
+    else:
+        assert isinstance(document, list)
+        paths.extend(
+            _resolve_image_path(
+                record.get("img_path"),
+                source_path,
+                context=f"Golden record[{index}]",
+            )
+            for index, record in enumerate(document)
+        )
+    return tuple(paths)
+
+
+def _readonly_mount_directories(input_paths: Sequence[Path]) -> tuple[Path, ...]:
+    """Return the smallest safe set of same-path input/ROI directory mounts."""
+
+    candidates: set[Path] = set()
+    for raw_input in input_paths:
+        source_path = raw_input.expanduser().resolve()
+        if not source_path.is_file():
+            raise FileNotFoundError(f"Input JSON does not exist: {source_path}")
+        candidates.add(source_path.parent)
+        candidates.update(path.parent for path in _declared_image_paths(source_path))
+
+    broad_roots = {
+        Path("/"),
+        Path("/home"),
+        Path("/media"),
+        Path("/mnt"),
+        Path.home().resolve(),
+    }
+    unsafe = sorted(path for path in candidates if path in broad_roots)
+    if unsafe:
+        raise ValueError(
+            "Refusing to expose a broad host directory to Person D Docker: "
+            + ", ".join(str(path) for path in unsafe)
+        )
+
+    selected: list[Path] = []
+    for candidate in sorted(candidates, key=lambda path: (len(path.parts), str(path))):
+        if any(candidate.is_relative_to(parent) for parent in selected):
+            continue
+        selected = [
+            existing
+            for existing in selected
+            if not existing.is_relative_to(candidate)
+        ]
+        selected.append(candidate)
+    return tuple(sorted(selected, key=str))
+
+
+def _container_run_path(path: Path) -> str:
+    resolved = resolve_run_path(path)
+    return "/run/" + resolved.relative_to(RUN_ROOT.resolve()).as_posix()
+
+
+def _container_config_path(path: Path) -> str:
+    resolved = resolve_component_config_path(path)
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Person D config does not exist: {resolved}")
+    return "/app/" + resolved.relative_to(ROOT.resolve()).as_posix()
+
+
+def build_docker_command(
+    *,
+    input_paths: Sequence[Path],
+    artifacts: Path,
+    config_path: Path,
+    case_ids: Sequence[str],
+    force: bool,
+    log_path: Path,
+) -> tuple[list[str], str]:
+    """Build one hermetic Person D Docker invocation for all selected cases."""
+
+    resolved_inputs = tuple(path.expanduser().resolve() for path in input_paths)
+    image = os.environ.get("WLW_IMAGE_PERSON_D", DEFAULT_DOCKER_IMAGE)
+    command = [
+        "docker",
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "--shm-size",
+        "8g",
+        "--gpus",
+        "all",
+        "-e",
+        "HF_HUB_OFFLINE=1",
+        "-e",
+        "TRANSFORMERS_OFFLINE=1",
+        "-e",
+        "TOKENIZERS_PARALLELISM=false",
+        "-e",
+        "PYTHONDONTWRITEBYTECODE=1",
+        "-e",
+        "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
+        "-e",
+        "TORCHINDUCTOR_CACHE_DIR=/run/cache/person_d/torchinductor",
+        "-v",
+        f"{REFERENCE_ROOT.resolve()}:/reference:ro",
+        "-v",
+        f"{RUN_ROOT.resolve()}:/run",
+    ]
+    for directory in _readonly_mount_directories(resolved_inputs):
+        rendered = str(directory)
+        if "," in rendered:
+            raise ValueError(
+                "Docker bind source cannot contain a comma in this runner: "
+                f"{rendered}"
+            )
+        command.extend(
+            [
+                "--mount",
+                f"type=bind,source={rendered},target={rendered},readonly",
+            ]
+        )
+    command.extend(
+        [
+            "--entrypoint",
+            "python",
+            image,
+            "-m",
+            "pipeline.run_Dpipeline",
+            "--_docker-worker",
+        ]
+    )
+    for input_path in resolved_inputs:
+        command.extend(["--input", str(input_path)])
+    command.extend(
+        [
+            "--artifacts",
+            _container_run_path(artifacts),
+            "--config",
+            _container_config_path(config_path),
+            "--_environment-artifact",
+            image,
+            "--_log-path",
+            sibling_logical_path(log_path),
+        ]
+    )
+    for case_id in case_ids:
+        command.extend(["--case-id", case_id])
+    if force:
+        command.append("--force")
+    return command, image
 
 
 def _load_native_dependencies(
@@ -851,11 +1060,23 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Replace existing selected J_attributes.json files",
     )
+    parser.add_argument(
+        "--_docker-worker",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--_environment-artifact",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--_log-path",
+        help=argparse.SUPPRESS,
+    )
     return parser
 
 
-def main() -> None:
-    args = _parser().parse_args()
+def _run_docker_worker(args: argparse.Namespace) -> None:
     artifacts = resolve_run_path(args.artifacts)
     config_path = resolve_component_config_path(args.config)
     prepared_inputs = tuple(prepare_input(path) for path in args.input)
@@ -871,6 +1092,9 @@ def main() -> None:
         extractor_factory=extractor_factory,
         requested_case_ids=set(args.case_ids or ()),
         force=args.force,
+        execution_environment="docker",
+        environment_artifact=args._environment_artifact,
+        log_path=args._log_path,
     )
     print(
         f"\nD extraction pipeline complete: "
@@ -879,6 +1103,49 @@ def main() -> None:
         f"Manifest: {artifacts / 'run_manifest.json'}",
         flush=True,
     )
+
+
+def _launch_docker(args: argparse.Namespace) -> None:
+    from pipeline import run_pipeline as full_pipeline
+
+    artifacts = resolve_run_path(args.artifacts)
+    config_path = resolve_component_config_path(args.config)
+    LOGS.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    log_path = LOGS / f"Dpipeline-docker-{stamp}.log"
+    command, image = build_docker_command(
+        input_paths=args.input,
+        artifacts=artifacts,
+        config_path=config_path,
+        case_ids=tuple(args.case_ids or ()),
+        force=args.force,
+        log_path=log_path,
+    )
+    with log_path.open("w", encoding="utf-8") as log:
+        log.write(
+            json.dumps(
+                {
+                    "started_utc": _utc_now(),
+                    "pipeline": "person-d-visual-attribute-extraction-only",
+                    "executor": "docker",
+                    "image": image,
+                    "inputs": [str(path.expanduser().resolve()) for path in args.input],
+                    "artifacts": str(artifacts),
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+        log.flush()
+        full_pipeline._run_logged(command, log)
+
+
+def main() -> None:
+    args = _parser().parse_args()
+    if args._docker_worker:
+        _run_docker_worker(args)
+        return
+    _launch_docker(args)
 
 
 if __name__ == "__main__":

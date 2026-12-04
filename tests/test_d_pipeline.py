@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
+from contracts.paths import RUN_ROOT
 from contracts.runtime import validate_artifact
 from pipeline import run_Dpipeline
 
@@ -286,6 +289,73 @@ class DOnlyPipelineTest(unittest.TestCase):
                 requested_case_ids={"golden-999999"},
             )
         self.assertEqual(0, calls)
+
+    def test_public_cli_builds_one_pinned_docker_worker_invocation(self) -> None:
+        dynamic = self._dynamic_input()
+        golden = self._golden_input()
+        artifacts = RUN_ROOT / "output/work/dpipeline-command-test"
+        log_path = RUN_ROOT / "logs/Dpipeline-command-test.log"
+        custom_image = "example.invalid/person-d:test"
+
+        with patch.dict(
+            os.environ,
+            {"WLW_IMAGE_PERSON_D": custom_image},
+            clear=False,
+        ):
+            command, image = run_Dpipeline.build_docker_command(
+                input_paths=(dynamic, golden),
+                artifacts=artifacts,
+                config_path=run_Dpipeline.DEFAULT_CONFIG,
+                case_ids=("case-7", "golden-000003"),
+                force=True,
+                log_path=log_path,
+            )
+
+        self.assertEqual(custom_image, image)
+        self.assertEqual(["docker", "run"], command[:2])
+        self.assertIn("--gpus", command)
+        self.assertIn("all", command)
+        self.assertIn("--network", command)
+        self.assertIn("none", command)
+        self.assertNotIn("--executor", command)
+        self.assertIn("pipeline.run_Dpipeline", command)
+        self.assertIn("--_docker-worker", command)
+        self.assertEqual(2, command.count("--input"))
+        self.assertEqual(2, command.count("--case-id"))
+        self.assertIn("--force", command)
+        self.assertIn(
+            f"{run_Dpipeline.REFERENCE_ROOT.resolve()}:/reference:ro",
+            command,
+        )
+        self.assertIn(f"{RUN_ROOT.resolve()}:/run", command)
+        mounts = [
+            command[index + 1]
+            for index, value in enumerate(command)
+            if value == "--mount"
+        ]
+        self.assertEqual(1, len(mounts))
+        self.assertEqual(
+            (
+                f"type=bind,source={self.root.resolve()},"
+                f"target={self.root.resolve()},readonly"
+            ),
+            mounts[0],
+        )
+        self.assertIn(
+            "/run/output/work/dpipeline-command-test",
+            command,
+        )
+        self.assertIn(
+            "/app/components/person_d/configs/native.extraction_eval.json",
+            command,
+        )
+
+    def test_public_help_has_no_environment_selector_or_worker_flags(self) -> None:
+        help_text = run_Dpipeline._parser().format_help()
+        self.assertNotIn("--executor", help_text)
+        self.assertNotIn("--_docker-worker", help_text)
+        self.assertIn("--input", help_text)
+        self.assertIn("--artifacts", help_text)
 
 
 if __name__ == "__main__":

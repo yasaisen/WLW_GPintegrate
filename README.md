@@ -86,6 +86,19 @@ run/output/pipeline/
 完整 stdout/stderr 會另存於 `run/logs/pipeline-production-<timestamp>.log`。`run_manifest.json` 記錄
 完成案例、每個 stage 使用的 config、Docker image 與執行時間，是確認一次正式 run 是否完整的第一個入口。
 
+只執行 Person D Visual Attribute Extraction 時，可直接傳入 dynamic metadata 與／或 golden dataset：
+
+```bash
+python pipeline/run_Dpipeline.py \
+  --input '../analysis/[metadata]dynamicMPP[BRACStest]_v2.2_2607241501.json' \
+  --input ../analysis/goldenDataset_cleaned_v1.0_2603271640.json
+```
+
+此 runner 固定使用 `wlw/person-d:0.4.0-lab24-production` Docker image 與 GPU，不依賴啟動它的
+Python/conda 環境載入 Person D 模型。可用 `WLW_IMAGE_PERSON_D` 覆寫 image。整次 invocation 只啟動
+一個 container 並載入一次 PLIP/CONCH；每個 case 的結果寫至
+`run/output/Dpipeline/<input-namespace>/cases/<case_id>/J_attributes.json`。
+
 每次執行時，runner 預設都會重新執行 Person C；即使本次輸出位置已經有
 `<artifacts>/cases/<case_id>/E_rois.json`，也不會自動重用。若要明確載入先前的 Person C 結果，使用：
 
@@ -298,7 +311,7 @@ contract 名稱、schema version、必要欄位及多輸入的 `case_id` 一致�
 框架另定義 `CaseListInput@1.0` 作為 multi-case runner 的入口。若要修改元件間欄位或語意，應先更新
 schema 與 canonical example，再同步上下游；不要只在 producer 中增加未宣告欄位。
 CaseList case 可帶選配 `structured_report`；一般 pipeline 會忽略並在 component handoff 前移除它，
-只有 `--has-structured-report` 模式會明確讀取該欄位。
+只有 `--has-structured-report` 模式會明確讀取該欄位。此模式適用於完整、AB、CDE 與 CE runners。
 
 ## Production 與 Example Profiles
 

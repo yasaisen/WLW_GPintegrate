@@ -1008,6 +1008,7 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     text=True,
                 )
                 self.assertIn("--data-prefix-path", result.stdout)
+                self.assertIn("--has-structured-report", result.stdout)
                 self.assertIn("--pass-to-hpc-clee", result.stdout)
                 self.assertIn(
                     "--max_roi_dxitem_inputs_per_forward",
@@ -1040,6 +1041,122 @@ class ContractExamplePipelineTest(unittest.TestCase):
             text=True,
         )
         self.assertIn("--data-prefix-path", ab_result.stdout)
+
+    def test_reduced_cde_and_ce_runners_accept_structured_reports(self) -> None:
+        source = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        raw_case = source["case_list"][0]
+        raw_case["report_raw_content"] = ""
+        raw_case["structured_report"] = {
+            "reportType": "Biopsy",
+            "reportSubTypes": ["example biopsy"],
+            "DxItems": {
+                "Example_Diagnostic_Item": {
+                    "DxResultCls": "Provided diagnosis (PD)",
+                    "DxResultTxt": "Provided structured diagnosis",
+                }
+            },
+        }
+
+        WORK.mkdir(parents=True, exist_ok=True)
+        environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        for script_name, expected_output in (
+            ("run_CDEpipeline.py", "J_attributes.json"),
+            ("run_CEpipeline.py", "H_ce_direct.json"),
+        ):
+            with self.subTest(script=script_name), tempfile.TemporaryDirectory(
+                dir=WORK
+            ) as temp_dir:
+                run_dir = Path(temp_dir)
+                case_list = run_dir / "cases.json"
+                artifacts = run_dir / "artifacts"
+                case_list.write_text(
+                    json.dumps(source, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                command = [
+                    sys.executable,
+                    str(ROOT / "pipeline" / script_name),
+                    "--profile",
+                    "example",
+                    "--case-list",
+                    str(case_list),
+                    "--data-prefix-path",
+                    str(run_dir),
+                    "--artifacts",
+                    str(artifacts),
+                    "--has-structured-report",
+                ]
+                if script_name == "run_CDEpipeline.py":
+                    command.extend(
+                        [
+                            "--visualattr-condition-path",
+                            str(
+                                ROOT.parent
+                                / "reference/other/"
+                                / "[typeLevel]visualAttrs_v1.2.1_2603241656.json"
+                            ),
+                        ]
+                    )
+
+                result = subprocess.run(
+                    command,
+                    cwd=ROOT,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    0,
+                    result.returncode,
+                    f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}",
+                )
+
+                case_directory = artifacts / "cases/example-case"
+                d_artifact = json.loads(
+                    (case_directory / "D_dx_pairs.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                validate_artifact(d_artifact, "D.DxPairs")
+                self.assertEqual(
+                    run_pipeline.STRUCTURED_REPORT_PRODUCER,
+                    d_artifact["producer"],
+                )
+                dx_record = d_artifact["payload"]["case_list"][0][
+                    "structured_report"
+                ]["DxItems"]["Example_Diagnostic_Item"]
+                self.assertEqual("PD", dx_record["DxResultCls"])
+                self.assertEqual(
+                    "Provided diagnosis (PD)",
+                    dx_record["raw_DxResultCls"],
+                )
+                self.assertTrue((case_directory / expected_output).is_file())
+
+                materialized_input = json.loads(
+                    (case_directory / "case_input.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                materialized_case = materialized_input["case_list"][0]
+                self.assertNotIn("structured_report", materialized_case)
+                self.assertEqual(
+                    run_pipeline.STRUCTURED_REPORT_RAW_TEXT_PLACEHOLDER,
+                    materialized_case["report_raw_content"],
+                )
+
+                manifest = json.loads(
+                    (artifacts / "run_manifest.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                self.assertTrue(manifest["has_structured_report"])
+                self.assertNotIn(
+                    "report_decompose",
+                    {
+                        record["stage"]
+                        for record in manifest["component_executions"]
+                    },
+                )
 
     def test_full_and_ab_runners_forward_chunk_override(self) -> None:
         source = json.loads(FIXTURE.read_text(encoding="utf-8"))
