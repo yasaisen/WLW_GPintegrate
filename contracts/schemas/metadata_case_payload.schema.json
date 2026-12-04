@@ -285,6 +285,7 @@
       "additionalProperties": false,
       "properties": {
         "stain_id": {"type": "string", "minLength": 1},
+        "original_stain_id": {"type": "string", "minLength": 1},
         "stain_type": {"type": "string", "minLength": 1},
         "filename": {"type": "string", "minLength": 1},
         "filepath": {"type": "string", "minLength": 1},
@@ -340,6 +341,7 @@
       "additionalProperties": false,
       "properties": {
         "stain_id": {"type": "string", "minLength": 1},
+        "original_stain_id": {"type": "string", "minLength": 1},
         "stain_type": {"type": "string", "minLength": 1},
         "filename": {"type": "string", "minLength": 1},
         "filepath": {"type": "string", "minLength": 1},
@@ -355,6 +357,7 @@
       "additionalProperties": false,
       "properties": {
         "stain_id": {"type": "string", "minLength": 1},
+        "original_stain_id": {"type": "string", "minLength": 1},
         "stain_type": {"type": "string", "minLength": 1},
         "filename": {"type": "string", "minLength": 1},
         "filepath": {"type": "string", "minLength": 1},

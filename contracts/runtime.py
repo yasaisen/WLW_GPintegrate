@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -232,6 +233,138 @@ def validate_case_list_input(document: Any, *, single_case: bool = False) -> Non
                 stain_ids.add(stain_id)
 
 
+def normalize_case_list_input(document: Any) -> Any:
+    """Return a canonical CaseList without changing the caller's document.
+
+    Empty blocks left behind by upstream stain filtering are discarded. Every
+    stain is then assigned a stable, case-local identifier based on its source
+    order. The incoming identifier is retained as ``original_stain_id`` so it
+    remains available for provenance and structured-report reference remapping.
+
+    This function intentionally does not repair other malformed input. The
+    normal schema and semantic validation that follows remains responsible for
+    reporting missing or incorrectly typed fields.
+    """
+
+    normalized = deepcopy(document)
+    if not isinstance(normalized, dict):
+        return normalized
+    cases = normalized.get("case_list")
+    if not isinstance(cases, list):
+        return normalized
+
+    for case_index, case in enumerate(cases):
+        if not isinstance(case, dict):
+            continue
+        blocks = case.get("tissue_blocks")
+        if not isinstance(blocks, list):
+            continue
+
+        # Only a literal empty stain array is an HE-filtered empty block. Keep
+        # malformed/missing stain values for the validator to diagnose.
+        case["tissue_blocks"] = [
+            block
+            for block in blocks
+            if not (
+                isinstance(block, dict)
+                and isinstance(block.get("stains"), list)
+                and not block["stains"]
+            )
+        ]
+        blocks = case["tissue_blocks"]
+        if not blocks:
+            case_id = case.get("case_id", f"index {case_index}")
+            raise ContractError(
+                f"$.case_list[{case_index}].tissue_blocks: case {case_id!r} has "
+                "no stains after empty blocks were ignored"
+            )
+
+        # An alias can be either the identifier supplied by this input or the
+        # preserved identifier from an earlier normalization pass. Keeping
+        # both makes repeated loading idempotent and lets structured reports
+        # written before or after normalization be consumed.
+        current_aliases: dict[str, list[tuple[str, str]]] = {}
+        original_aliases: dict[str, list[tuple[str, str]]] = {}
+        ordinal = 0
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            block_id = block.get("block_id")
+            block_key = block_id if isinstance(block_id, str) else ""
+            stains = block.get("stains")
+            if not isinstance(stains, list):
+                continue
+            for stain in stains:
+                ordinal += 1
+                if not isinstance(stain, dict):
+                    continue
+                current_id = stain.get("stain_id")
+                original_id = stain.get("original_stain_id", current_id)
+                if not isinstance(current_id, str) or not current_id:
+                    continue
+                if not isinstance(original_id, str) or not original_id:
+                    continue
+
+                canonical_id = f"stain-{ordinal:06d}"
+                stain["original_stain_id"] = original_id
+                stain["stain_id"] = canonical_id
+                current_aliases.setdefault(current_id, []).append(
+                    (canonical_id, block_key)
+                )
+                original_aliases.setdefault(original_id, []).append(
+                    (canonical_id, block_key)
+                )
+
+        structured_report = case.get("structured_report")
+        if not isinstance(structured_report, dict):
+            continue
+        dx_items = structured_report.get("DxItems")
+        if not isinstance(dx_items, dict):
+            continue
+        for record in dx_items.values():
+            if not isinstance(record, dict):
+                continue
+            references = record.get("referenceWSI")
+            if not isinstance(references, list):
+                continue
+            raw_reference_blocks = record.get("referenceBlock")
+            reference_blocks = (
+                {
+                    value
+                    for value in raw_reference_blocks
+                    if isinstance(value, str)
+                }
+                if isinstance(raw_reference_blocks, list)
+                else set()
+            )
+            canonical_references: list[str] = []
+            for reference in references:
+                if not isinstance(reference, str):
+                    canonical_references.append(reference)
+                    continue
+                matches = current_aliases.get(reference)
+                if matches is None:
+                    matches = original_aliases.get(reference)
+                if matches is None:
+                    canonical_references.append(reference)
+                    continue
+                if reference_blocks:
+                    block_matches = [
+                        match for match in matches if match[1] in reference_blocks
+                    ]
+                    if not block_matches:
+                        # Preserve an inconsistent reference so downstream
+                        # validation reports it as unknown instead of turning
+                        # an empty list into an accidental "all stains" match.
+                        canonical_references.append(reference)
+                        continue
+                    matches = block_matches
+                canonical_references.extend(match[0] for match in matches)
+            record["referenceWSI"] = list(dict.fromkeys(canonical_references))
+
+    return normalized
+
+
 def _validate_selection_semantics(artifact: dict[str, Any]) -> None:
     """Validate cross-field ROI event invariants not expressed by the demo validator."""
 
@@ -422,7 +555,9 @@ def load_inputs(paths: Iterable[str | Path], required_contracts: Iterable[str]) 
 
 def load_case_list_input(path: str | Path, *, single_case: bool = False) -> dict[str, Any]:
     resolved = resolve_run_path(path)
-    document = json.loads(resolved.read_text(encoding="utf-8"))
+    document = normalize_case_list_input(
+        json.loads(resolved.read_text(encoding="utf-8"))
+    )
     validate_case_list_input(document, single_case=single_case)
     return document
 
@@ -439,6 +574,7 @@ def write_case_list_input(
     adapter explicitly opts into a multi-case batch for pipeline fan-out.
     """
 
+    document = normalize_case_list_input(document)
     validate_case_list_input(document, single_case=single_case)
     path = resolve_run_path(output)
     path.parent.mkdir(parents=True, exist_ok=True)

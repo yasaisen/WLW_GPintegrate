@@ -312,6 +312,9 @@ contract 名稱、schema version、必要欄位及多輸入的 `case_id` 一致�
 schema 與 canonical example，再同步上下游；不要只在 producer 中增加未宣告欄位。
 CaseList case 可帶選配 `structured_report`；一般 pipeline 會忽略並在 component handoff 前移除它，
 只有 `--has-structured-report` 模式會明確讀取該欄位。此模式適用於完整、AB、CDE 與 CE runners。
+CaseList 載入時會忽略 stain 過濾後留下的空 block，並依每個 case 內既有的 block/stain 順序將
+`stain_id` 正規化為 `stain-000001`、`stain-000002`……；輸入的 ID 保留在選配欄位
+`original_stain_id`。若 structured report 已有 `referenceWSI`，載入器會同步重映射其 ID。
 
 ## Production 與 Example Profiles
 

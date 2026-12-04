@@ -15,7 +15,12 @@ from contracts.paths import (
     resolve_reference_path,
     resolve_run_path,
 )
-from contracts.runtime import ContractError, validate_artifact, validate_case_list_input
+from contracts.runtime import (
+    ContractError,
+    normalize_case_list_input,
+    validate_artifact,
+    validate_case_list_input,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,6 +105,64 @@ class ContractTests(unittest.TestCase):
         broken["case_list"][0]["tissue_blocks"][0]["stains"][0]["roi_list"] = []
         with self.assertRaisesRegex(ContractError, "roi_list"):
             validate_case_list_input(broken)
+
+    def test_case_list_normalization_drops_empty_blocks_and_numbers_stains(self) -> None:
+        source = json.loads(CASE_FIXTURE.read_text(encoding="utf-8"))
+        case = source["case_list"][0]
+        first = case["tissue_blocks"][0]
+        first["block_id"] = "A"
+        first["stains"][0]["stain_id"] = "repeated-source-id"
+        second = copy.deepcopy(first)
+        second["block_id"] = "B"
+        case["tissue_blocks"] = [
+            first,
+            {"block_id": "empty", "stains": [], "memo": "filtered HE"},
+            second,
+        ]
+        case["structured_report"] = {
+            "DxItems": {
+                "Example_Diagnostic_Item": {
+                    "referenceBlock": ["B"],
+                    "referenceWSI": ["repeated-source-id"],
+                }
+            }
+        }
+
+        normalized = normalize_case_list_input(source)
+
+        self.assertEqual(3, len(source["case_list"][0]["tissue_blocks"]))
+        normalized_case = normalized["case_list"][0]
+        self.assertEqual(
+            ["A", "B"],
+            [block["block_id"] for block in normalized_case["tissue_blocks"]],
+        )
+        stains = [
+            stain
+            for block in normalized_case["tissue_blocks"]
+            for stain in block["stains"]
+        ]
+        self.assertEqual(
+            ["stain-000001", "stain-000002"],
+            [stain["stain_id"] for stain in stains],
+        )
+        self.assertEqual(
+            ["repeated-source-id", "repeated-source-id"],
+            [stain["original_stain_id"] for stain in stains],
+        )
+        self.assertEqual(
+            ["stain-000002"],
+            normalized_case["structured_report"]["DxItems"]
+            ["Example_Diagnostic_Item"]["referenceWSI"],
+        )
+        validate_case_list_input(normalized)
+        self.assertEqual(normalized, normalize_case_list_input(normalized))
+
+    def test_case_list_normalization_rejects_case_with_only_empty_blocks(self) -> None:
+        source = json.loads(CASE_FIXTURE.read_text(encoding="utf-8"))
+        source["case_list"][0]["tissue_blocks"][0]["stains"] = []
+
+        with self.assertRaisesRegex(ContractError, "no stains after empty blocks"):
+            normalize_case_list_input(source)
 
     def test_missing_required_id_fails_at_boundary(self) -> None:
         artifact = example_report_tables()

@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -181,7 +182,7 @@ class DOnlyPipelineTest(unittest.TestCase):
             "stains"
         ][0]
         roi = stain["roi_list"][0]
-        self.assertEqual("case-7-stain-000", stain["stain_id"])
+        self.assertEqual("stain-000001", stain["stain_id"])
         self.assertEqual("dynamic-case-7-roi-000023", roi["roi_id"])
         self.assertEqual([0, 0, 17, 13], roi["level0_info"]["xywh"])
         self.assertEqual([17, 13], roi["main_info"]["roi_wh"])
@@ -206,6 +207,36 @@ class DOnlyPipelineTest(unittest.TestCase):
         self.assertFalse(
             {"attr_list", "type", "diagnosis"} & set(adapter_source)
         )
+
+    def test_dynamic_adapter_ignores_empty_blocks_and_numbers_duplicate_stains(
+        self,
+    ) -> None:
+        path = self._dynamic_input()
+        document = json.loads(path.read_text(encoding="utf-8"))
+        case = document["case_list"][0]
+        block = case["tissue_blocks"][0]
+        block["stains"][0]["stain_id"] = "repeated-source-id"
+        duplicate = deepcopy(block["stains"][0])
+        duplicate["roi_list"][0]["global_idx"] = 24
+        block["stains"].append(duplicate)
+        case["tissue_blocks"].insert(
+            0, {"block_id": "empty", "stains": [], "memo": "filtered HE"}
+        )
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+        prepared = run_Dpipeline.prepare_input(path)
+        output_case = prepared.cases[0].e_artifact["payload"]["case_list"][0]
+        self.assertEqual(1, len(output_case["tissue_blocks"]))
+        stains = output_case["tissue_blocks"][0]["stains"]
+        self.assertEqual(
+            ["stain-000001", "stain-000002"],
+            [stain["stain_id"] for stain in stains],
+        )
+        self.assertEqual(
+            ["repeated-source-id", "repeated-source-id"],
+            [stain["original_stain_id"] for stain in stains],
+        )
+        validate_artifact(prepared.cases[0].e_artifact, "E.ROIs")
 
     def test_execution_writes_one_j_per_case_and_loads_extractor_once(self) -> None:
         prepared = (

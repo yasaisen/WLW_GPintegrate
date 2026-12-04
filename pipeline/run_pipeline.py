@@ -35,6 +35,7 @@ from contracts.paths import (
 from contracts.metadata import iter_stains
 from contracts.runtime import (
     load_case_list_input,
+    normalize_case_list_input,
     validate_artifact,
     validate_case_list_input,
     write_artifact,
@@ -147,7 +148,9 @@ def _abbreviate_dx_result(value: object, *, context: str) -> str:
 def _load_structured_case_list_input(path: Path) -> dict:
     """Load a CaseList whose cases additionally carry structured reports."""
 
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = normalize_case_list_input(
+        json.loads(path.read_text(encoding="utf-8"))
+    )
     if not isinstance(document, dict):
         raise ValueError("Structured CaseList input must be a JSON object")
     cases = document.get("case_list")

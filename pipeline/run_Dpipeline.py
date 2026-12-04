@@ -252,7 +252,6 @@ def _dynamic_case(
         raise ValueError(f"Dynamic case {case_id!r} requires tissue_blocks")
 
     output_blocks: list[dict[str, Any]] = []
-    seen_stain_ids: set[str] = set()
     seen_global_indices: set[int] = set()
     roi_count = 0
     stain_ordinal = 0
@@ -262,26 +261,22 @@ def _dynamic_case(
                 f"Dynamic case {case_id!r} block {block_ordinal} must be an object"
             )
         raw_stains = raw_block.get("stains")
-        if not isinstance(raw_stains, list) or not raw_stains:
+        if not isinstance(raw_stains, list):
             raise ValueError(
                 f"Dynamic case {case_id!r} block {block_ordinal} requires stains"
             )
+        if not raw_stains:
+            continue
         output_stains: list[dict[str, Any]] = []
         for raw_stain in raw_stains:
             if not isinstance(raw_stain, Mapping):
                 raise ValueError(f"Dynamic case {case_id!r} contains a non-object stain")
             candidate_stain_id = raw_stain.get("stain_id")
-            stain_id = (
-                candidate_stain_id
-                if isinstance(candidate_stain_id, str) and candidate_stain_id
-                else f"{case_id}-stain-{stain_ordinal:03d}"
-            )
             stain_ordinal += 1
-            if stain_id in seen_stain_ids:
-                raise ValueError(
-                    f"Dynamic case {case_id!r} contains duplicate stain_id {stain_id!r}"
-                )
-            seen_stain_ids.add(stain_id)
+            stain_id = f"stain-{stain_ordinal:06d}"
+            preserved_stain_id = raw_stain.get(
+                "original_stain_id", candidate_stain_id
+            )
 
             raw_rois = raw_stain.get("roi_list")
             if not isinstance(raw_rois, list):
@@ -374,6 +369,8 @@ def _dynamic_case(
                 "roi_num": len(output_rois),
                 "roi_list": output_rois,
             }
+            if isinstance(preserved_stain_id, str) and preserved_stain_id:
+                output_stain["original_stain_id"] = preserved_stain_id
             filepath_pse_msk = raw_stain.get("filepath_pseMsk")
             if isinstance(filepath_pse_msk, str) and filepath_pse_msk:
                 output_stain["filepath_pseMsk"] = filepath_pse_msk
@@ -384,6 +381,11 @@ def _dynamic_case(
                 "stains": output_stains,
                 "memo": _optional_string(raw_block.get("memo")),
             }
+        )
+
+    if not output_blocks:
+        raise ValueError(
+            f"Dynamic case {case_id!r} has no stains after empty blocks were ignored"
         )
 
     raw_source = raw_case.get("source")
@@ -483,7 +485,8 @@ def _golden_case(
                 "block_id": "image",
                 "stains": [
                     {
-                        "stain_id": f"{case_id}-he",
+                        "stain_id": "stain-000001",
+                        "original_stain_id": f"{case_id}-he",
                         "stain_type": "HE",
                         "filename": image_path.name,
                         "filepath": str(image_path),
