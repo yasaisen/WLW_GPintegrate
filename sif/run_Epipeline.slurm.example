@@ -2,10 +2,10 @@
 #SBATCH --job-name=wlw-e-sif
 #SBATCH --partition=8gpus
 #SBATCH --exclude=25a-hgpn001
-#SBATCH --account=GOV108018
+#SBATCH --account=MST114560
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=12
-#SBATCH --gpus-per-node=1
+#SBATCH --gpus-per-node=4
 #SBATCH --output=logs/job-%j.out
 #SBATCH --error=logs/job-%j.err
 #SBATCH --mail-type=ALL
