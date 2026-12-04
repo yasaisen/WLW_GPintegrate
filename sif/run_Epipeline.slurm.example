@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=wlw-e-sif
+#SBATCH --partition=8gpus
+#SBATCH --exclude=25a-hgpn001
+#SBATCH --account=GOV108018
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=12
+#SBATCH --gpus-per-node=1
+#SBATCH --output=logs/job-%j.out
+#SBATCH --error=logs/job-%j.err
+#SBATCH --mail-type=ALL
+#SBATCH --mail-user=yasaisenkiri@gmail.com
+
+
+
+set -euo pipefail
+
+module purge
+module load singularity/4.3.7
+
+project_root="${WLW_PROJECT_ROOT:?Set WLW_PROJECT_ROOT to the HPC WLW_GPintegrate directory}"
+cd "$project_root"
+
+export WLW_SIF_DIR="${WLW_SIF_DIR:-$project_root/sif}"
+export WLW_SIF_RUNTIME="$(command -v singularity)"
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
+export TOKENIZERS_PARALLELISM=false
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+
+reference_root="$(realpath ../reference)"
+run_root="$(realpath ../run)"
+passing_result="${WLW_PASSING_RESULT_PATH:-$run_root/output/pipeline-for-hpc}"
+data_prefix="${WLW_DATA_PREFIX_PATH:?Set WLW_DATA_PREFIX_PATH to the HPC dataset directory}"
+person_e_sif="${WLW_SIF_PERSON_E:-$WLW_SIF_DIR/wlw-person-e_1.2.0.sif}"
+
+test -d "$reference_root"
+test -d "$reference_root/person_e"
+test -d "$run_root"
+test -d "$passing_result"
+test -f "$passing_result/run_manifest.json"
+test -f "$passing_result/clee_handoff.json"
+test -d "$data_prefix"
+test -f "$WLW_SIF_DIR/SHA256SUMS"
+test -f "$person_e_sif"
+
+mkdir -p "$run_root/cache/person_d/torchinductor" "$run_root/logs"
+
+echo "===== runtime ====="
+"$WLW_SIF_RUNTIME" --version
+nvidia-smi
+
+echo "===== SIF checksums ====="
+expected_person_e_sha="$(
+  awk '$2 == "wlw-person-e_1.2.0.sif" {print $1}' \
+    "$WLW_SIF_DIR/SHA256SUMS"
+)"
+test -n "$expected_person_e_sha"
+printf '%s  %s\n' "$expected_person_e_sha" "$person_e_sif" | sha256sum --check -
+
+echo "===== Person E handoff ====="
+echo "passing result: $passing_result"
+echo "data prefix: $data_prefix"
+echo "Person E SIF: $person_e_sif"
+
+echo "===== Person E production resume ====="
+
+python pipeline/run_Epipeline_SIF.py \
+  --load-passing-result-path "$passing_result" \
+  --data-prefix-path "$data_prefix" \
+  "$@"
