@@ -176,7 +176,7 @@ python pipeline/run_pipeline_SIF.py \
 ```
 
 For a local run stopped after H with `--pass-to-hpc-clee`, resume only Person E
-with the required forward limit of 500:
+with the required forward limit of 500 and four-GPU pipeline parallelism:
 
 ```bash
 python pipeline/run_Epipeline_SIF.py \

@@ -191,6 +191,8 @@ def _validate_handoff(
         raise ValueError("CLEE handoff has no clee_configuration")
     if configuration.get("effective_max_roi_dxitem_inputs_per_forward") != 500:
         raise ValueError("HPC Person E requires max_roi_dxitem_inputs_per_forward=500")
+    if configuration.get("effective_pp_num_gpus") != 4:
+        raise ValueError("HPC Person E requires pp_num_gpus=4")
 
     runtime_config = _relative_path(
         passing_root,
@@ -210,6 +212,9 @@ def _validate_handoff(
         raise ValueError("HPC Person E runtime config must use backend.mode='native'")
     if runtime_document.get("max_roi_dxitem_inputs_per_forward") != 500:
         raise ValueError("CLEE runtime config does not contain the required maximum 500")
+    runtime_model = runtime_document.get("backend", {}).get("model", {})
+    if not isinstance(runtime_model, Mapping) or runtime_model.get("pp_num_gpus") != 4:
+        raise ValueError("CLEE runtime config does not contain the required PP4 setting")
 
     raw_cases = handoff.get("cases")
     if not isinstance(raw_cases, list) or not raw_cases:
@@ -361,6 +366,7 @@ def main() -> None:
             prior_manifest.get("pipeline") != "person-e-hpc-resume"
             or prior_manifest.get("source_handoff") != HANDOFF_FILENAME
             or prior_manifest.get("max_roi_dxitem_inputs_per_forward") != 500
+            or prior_manifest.get("pp_num_gpus") != 4
         ):
             raise ValueError(
                 f"Existing {OUTPUT_MANIFEST_FILENAME} is incompatible"
@@ -412,6 +418,7 @@ def main() -> None:
                     "passing_result": sibling_logical_path(passing_root),
                     "data_prefix_path": str(data_prefix_path),
                     "max_roi_dxitem_inputs_per_forward": 500,
+                    "pp_num_gpus": 4,
                     "case_ids": [case["case_id"] for case in selected_cases],
                 },
                 ensure_ascii=False,
@@ -446,6 +453,19 @@ def main() -> None:
                 raise ValueError(
                     f"Person E output for {case_id!r} does not record maximum 500"
                 )
+            parallelism = inference.get("model_parallelism", {})
+            if parallelism.get("requested_num_gpus") != 4:
+                raise ValueError(
+                    f"Person E output for {case_id!r} does not record PP4"
+                )
+            if "native_completed" in inference.get("execution_statuses", []) and (
+                parallelism.get("mode") != "pipeline_parallel"
+                or parallelism.get("text_layers_on_gpu") != [0, 11, 11, 12]
+            ):
+                raise ValueError(
+                    f"Person E output for {case_id!r} does not record the "
+                    "expected PP4 layer distribution"
+                )
             completed_cases.append(
                 {
                     "case_id": case_id,
@@ -466,6 +486,7 @@ def main() -> None:
         "source_pipeline": handoff["source_pipeline"],
         "data_prefix_path": str(data_prefix_path),
         "max_roi_dxitem_inputs_per_forward": 500,
+        "pp_num_gpus": 4,
         "log_path": sibling_logical_path(log_path),
         "log_paths": [*prior_log_paths, sibling_logical_path(log_path)],
         "completed_cases": [*prior_completed_cases, *completed_cases],

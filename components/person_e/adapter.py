@@ -62,6 +62,7 @@ class BackendResult:
         default_factory=dict
     )
     selection_summary: dict[str, Any] = field(default_factory=dict)
+    execution_metadata: dict[str, Any] = field(default_factory=dict)
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -683,6 +684,7 @@ def run_backend(
             execution_status="native_completed",
             selection_by_roi_id=result.selection_by_roi_id,
             selection_summary=result.selection_summary,
+            execution_metadata=result.execution_metadata,
         )
     if mode == "deferred":
         return BackendResult(

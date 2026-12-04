@@ -684,22 +684,38 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 ],
             )
             self.assertEqual("config", default_metadata["source"])
+            self.assertEqual(4, default_metadata["effective_pp_num_gpus"])
+            self.assertEqual("config", default_metadata["pp_num_gpus_source"])
 
             override_path, override_metadata = (
                 run_pipeline._prepare_clee_runtime_config(
                     config,
                     8,
                     artifacts,
+                    requested_pp_num_gpus=1,
                     materialize=True,
                 )
             )
+            override_document = json.loads(
+                override_path.read_text(encoding="utf-8")
+            )
             self.assertEqual(
                 8,
-                json.loads(override_path.read_text(encoding="utf-8"))[
-                    "max_roi_dxitem_inputs_per_forward"
-                ],
+                override_document["max_roi_dxitem_inputs_per_forward"],
             )
+            self.assertEqual(1, override_document["backend"]["model"]["pp_num_gpus"])
             self.assertEqual("cli", override_metadata["source"])
+            self.assertEqual(1, override_metadata["effective_pp_num_gpus"])
+            self.assertEqual("cli", override_metadata["pp_num_gpus_source"])
+
+            with self.assertRaisesRegex(ValueError, "roi_context=500"):
+                run_pipeline._prepare_clee_runtime_config(
+                    config,
+                    None,
+                    artifacts,
+                    requested_pp_num_gpus=1,
+                    materialize=True,
+                )
 
         for value in ("0", "-1", "not-an-integer"):
             with self.subTest(value=value), self.assertRaises(Exception):
@@ -833,7 +849,17 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 artifact["producer"] = "test/person-e"
                 artifact["payload"].setdefault("reference_versions", {})[
                     "clee_inference"
-                ] = {"max_roi_dxitem_inputs_per_forward": 500}
+                ] = {
+                    "max_roi_dxitem_inputs_per_forward": 500,
+                    "execution_statuses": ["native_completed"],
+                    "model_parallelism": {
+                        "mode": "pipeline_parallel",
+                        "requested_num_gpus": 4,
+                        "visible_num_gpus": 4,
+                        "text_layers_on_gpu": [0, 11, 11, 12],
+                        "vision_device": "cuda:0",
+                    },
+                }
                 output.write_text(
                     json.dumps(artifact) + "\n",
                     encoding="utf-8",
@@ -871,6 +897,7 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 )
             )
             self.assertEqual(500, e_manifest["max_roi_dxitem_inputs_per_forward"])
+            self.assertEqual(4, e_manifest["pp_num_gpus"])
             self.assertEqual("case-001", e_manifest["completed_cases"][0]["case_id"])
 
     def test_full_pipeline_passes_d_and_h_without_running_person_e(self) -> None:
@@ -1014,6 +1041,7 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     "--max_roi_dxitem_inputs_per_forward",
                     result.stdout,
                 )
+                self.assertIn("--person-e-pp-num-gpus", result.stdout)
 
         e_result = subprocess.run(
             [

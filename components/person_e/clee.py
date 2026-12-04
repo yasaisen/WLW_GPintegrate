@@ -325,6 +325,22 @@ def main() -> None:
     d_artifact = inputs["D.DxPairs"]
     h_artifact = inputs["H.MatchedROIs"]
     config = load_config(args.config)
+    backend_config = config.get("backend", {})
+    backend_model_config = (
+        backend_config.get("model", {})
+        if isinstance(backend_config, Mapping)
+        else {}
+    )
+    if (
+        isinstance(backend_config, Mapping)
+        and backend_config.get("mode") == "native"
+        and config.get("max_roi_dxitem_inputs_per_forward") == 500
+        and (
+            not isinstance(backend_model_config, Mapping)
+            or backend_model_config.get("pp_num_gpus") != 4
+        )
+    ):
+        raise ValueError("Native CLEE roi_context=500 requires pp_num_gpus=4")
     _reject_legacy_condition_provenance(h_artifact["payload"])
     case_id = ensure_same_case(d_artifact, h_artifact)
     d_case = single_case(d_artifact)
@@ -341,6 +357,28 @@ def main() -> None:
     backend_statuses: list[str] = []
     result_sources: dict[str, str] = {}
     selection_summaries: dict[str, dict[str, Any]] = {}
+    backend_model = config.get("backend", {}).get("model", {})
+    configured_pp_num_gpus = (
+        backend_model.get("pp_num_gpus")
+        if isinstance(backend_model, Mapping)
+        else None
+    )
+    backend_mode = config.get("backend", {}).get("mode")
+    if backend_mode != "native":
+        parallelism_mode = "not_applicable"
+    elif configured_pp_num_gpus is None:
+        parallelism_mode = "automatic"
+    elif isinstance(configured_pp_num_gpus, int) and configured_pp_num_gpus > 1:
+        parallelism_mode = "pipeline_parallel"
+    else:
+        parallelism_mode = "single_gpu"
+    model_parallelism: dict[str, Any] = {
+        "mode": parallelism_mode,
+        "requested_num_gpus": configured_pp_num_gpus,
+        "visible_num_gpus": None,
+        "text_layers_on_gpu": None,
+        "vision_device": None,
+    }
 
     if not d_records:
         for _, roi in roi_entries:
@@ -440,6 +478,19 @@ def main() -> None:
             selection_summaries[DxItem] = dict(
                 backend_result.selection_summary
             )
+        reported_parallelism = backend_result.execution_metadata.get(
+            "model_parallelism"
+        )
+        if isinstance(reported_parallelism, Mapping) and reported_parallelism:
+            reported = dict(reported_parallelism)
+            if (
+                model_parallelism["visible_num_gpus"] is not None
+                and model_parallelism != reported
+            ):
+                raise RuntimeError(
+                    "Native CLEE returned inconsistent model-parallel metadata"
+                )
+            model_parallelism = reported
 
         if backend_result.execution_status != "backend_deferred":
             returned_ids = set(backend_result.predictions_by_roi_id)
@@ -513,6 +564,7 @@ def main() -> None:
         "selection_max_k": None,
         "fallback_enabled": False,
         "selection_summaries": selection_summaries,
+        "model_parallelism": model_parallelism,
         "support_policy": (
             "checkpoint_active_label_space"
             if config.get("wlw_supported_dx_items") is None

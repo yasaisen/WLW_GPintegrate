@@ -52,6 +52,7 @@ class NativeInferenceResult:
     predictions_by_roi_id: dict[str, dict[str, Any]]
     selection_by_roi_id: dict[str, dict[str, Any]]
     selection_summary: dict[str, Any]
+    execution_metadata: dict[str, Any]
 
 
 def _json_object(path: Path) -> dict[str, Any]:
@@ -163,6 +164,7 @@ def _build_model_config(
             "torch_dtype": _dtype(options.get("dtype", "bfloat16")),
             "attn_implementation": str(options.get("attn_implementation", "sdpa")),
             "pp_num_gpus": options.get("pp_num_gpus"),
+            "pp_vision_split_index": options.get("pp_vision_split_index"),
             "deep_prefix_debug_log": bool(options.get("deep_prefix_debug_log", False)),
             "deep_prefix_debug_log_freq": int(
                 options.get("deep_prefix_debug_log_freq", 50)
@@ -441,6 +443,9 @@ def run_native_inference(
         from components.person_e.model.modeling_CLEE import CaseLevelEvidenceEvaluator
 
         model = CaseLevelEvidenceEvaluator.from_config(cfg)
+        parallelism_metadata = dict(
+            getattr(model.vlm_model, "_wlw_parallelism_metadata", {})
+        )
         model.load_shared_prefix(
             str(artifacts.model_checkpoint_path), strict=True, map_location=cfg.device
         )
@@ -561,6 +566,9 @@ def run_native_inference(
             predictions_by_roi_id=traces,
             selection_by_roi_id=selection_by_roi_id,
             selection_summary=selection_summary,
+            execution_metadata={
+                "model_parallelism": parallelism_metadata,
+            },
         )
     finally:
         resources.close()

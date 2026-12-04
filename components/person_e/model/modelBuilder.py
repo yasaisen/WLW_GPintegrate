@@ -41,6 +41,111 @@ class modelBuilder:
     def __init__(self, weight_path: str) -> None:
         self.weight_path = Path(weight_path).expanduser().resolve()
 
+    @staticmethod
+    def _build_manual_pp_device_map(
+        config: object,
+        model_name: str,
+        num_gpus: int,
+        project_name: str | None = None,
+        vision_split_index: int | None = None,
+    ) -> dict[str, str]:
+        """Build the original CLEE MedGemma pipeline-parallel device map.
+
+        GPU 0 owns the vision tower, multimodal projector, token embeddings,
+        final norm, and tied language-model head.  Text transformer layers are
+        balanced over GPUs 1..N-1, with remainder layers placed on the later
+        GPUs.  Thus the 34-layer PP4 checkpoint uses ``[0, 11, 11, 12]``.
+        """
+
+        if model_name != SUPPORTED_MODEL or project_name != "CLEE":
+            raise ValueError(
+                "Manual PP supports only CLEE with "
+                f"{SUPPORTED_MODEL!r}; got {project_name!r}/{model_name!r}"
+            )
+        if isinstance(num_gpus, bool) or not isinstance(num_gpus, int):
+            raise TypeError("pp_num_gpus must be an integer")
+        if num_gpus < 2:
+            raise ValueError("Pipeline parallelism requires pp_num_gpus >= 2")
+        if num_gpus > 8:
+            raise ValueError("The CLEE PP policy supports at most 8 GPUs")
+
+        text_config = getattr(config, "text_config", None)
+        num_text_layers = getattr(text_config, "num_hidden_layers", None)
+        if (
+            isinstance(num_text_layers, bool)
+            or not isinstance(num_text_layers, int)
+            or num_text_layers < 1
+        ):
+            raise ValueError("Cannot determine a positive text layer count")
+
+        if vision_split_index is not None:
+            vision_config = getattr(config, "vision_config", None)
+            num_vision_layers = getattr(vision_config, "num_hidden_layers", None)
+            if (
+                isinstance(vision_split_index, bool)
+                or not isinstance(vision_split_index, int)
+            ):
+                raise TypeError("pp_vision_split_index must be an integer or null")
+            if (
+                isinstance(num_vision_layers, bool)
+                or not isinstance(num_vision_layers, int)
+                or not 0 <= vision_split_index <= num_vision_layers
+            ):
+                raise ValueError(
+                    "pp_vision_split_index is outside the vision-layer range: "
+                    f"{vision_split_index!r}"
+                )
+
+        text_gpu_indices = list(range(1, num_gpus))
+        if num_text_layers < len(text_gpu_indices):
+            raise ValueError(
+                f"Cannot distribute {num_text_layers} text layers over "
+                f"{len(text_gpu_indices)} PP text stages"
+            )
+
+        device_map = {
+            "model.vision_tower": "cuda:0",
+            "model.multi_modal_projector": "cuda:0",
+            "model.language_model.embed_tokens": "cuda:0",
+            "model.language_model.norm": "cuda:0",
+            "lm_head": "cuda:0",
+        }
+        base_layers, remainder = divmod(num_text_layers, len(text_gpu_indices))
+        layers_on_gpu = [0 for _ in range(num_gpus)]
+        layer_idx = 0
+        for offset, gpu_idx in enumerate(text_gpu_indices):
+            gets_remainder = (
+                remainder > 0
+                and offset >= len(text_gpu_indices) - remainder
+            )
+            count = base_layers + int(gets_remainder)
+            layers_on_gpu[gpu_idx] = count
+            for _ in range(count):
+                device_map[f"model.language_model.layers.{layer_idx}"] = (
+                    f"cuda:{gpu_idx}"
+                )
+                layer_idx += 1
+
+        if layer_idx != num_text_layers:
+            raise RuntimeError(
+                f"PP device map assigned {layer_idx}/{num_text_layers} text layers"
+            )
+        used_devices = {device for device in device_map.values()}
+        expected_devices = {f"cuda:{index}" for index in range(num_gpus)}
+        if used_devices != expected_devices:
+            raise RuntimeError(
+                "PP device map does not use exactly the requested CUDA devices: "
+                f"used={sorted(used_devices)}, expected={sorted(expected_devices)}"
+            )
+
+        log_print(
+            "[PP] Manual CLEE device_map built: "
+            f"text_layers={num_text_layers}, layers_on_gpu={layers_on_gpu}, "
+            f"vision_split_index={vision_split_index}"
+        )
+        log_print(f"[PP] device_map = {device_map}")
+        return device_map
+
     def create_language_model(
         self,
         model_name: str,
@@ -79,13 +184,29 @@ class modelBuilder:
         attention = options.get("attn_implementation") or "sdpa"
         device_map: str | dict[str, Any] | None = "auto"
         if pp_num_gpus is not None:
-            if pp_num_gpus <= 0:
+            if isinstance(pp_num_gpus, bool) or not isinstance(pp_num_gpus, int):
+                raise TypeError("pp_num_gpus must be an integer or null")
+            if pp_num_gpus < 1:
                 raise ValueError("pp_num_gpus must be positive when supplied")
-            if pp_num_gpus > torch.cuda.device_count():
+            visible_gpus = torch.cuda.device_count()
+            log_print(
+                f"[PP] requested_gpus={pp_num_gpus}, visible_gpus={visible_gpus}"
+            )
+            if pp_num_gpus > visible_gpus:
                 raise RuntimeError(
                     f"pp_num_gpus={pp_num_gpus} but only "
-                    f"{torch.cuda.device_count()} CUDA devices are visible"
+                    f"{visible_gpus} CUDA devices are visible"
                 )
+            if pp_num_gpus > 1:
+                device_map = self._build_manual_pp_device_map(
+                    config=config,
+                    model_name=model_name,
+                    num_gpus=pp_num_gpus,
+                    project_name=project_name,
+                    vision_split_index=options.get("pp_vision_split_index"),
+                )
+            else:
+                log_print("[PP] Explicit single-GPU mode uses device_map='auto'")
 
         processor = AutoProcessor.from_pretrained(model_path)
         tokenizer = processor.tokenizer
@@ -103,6 +224,29 @@ class modelBuilder:
             trust_remote_code=True,
         ).eval()
         model = wrapper.model
+        text_layer_counts: list[int] | None = None
+        if isinstance(device_map, dict) and pp_num_gpus is not None:
+            text_layer_counts = [0 for _ in range(pp_num_gpus)]
+            for module_name, device in device_map.items():
+                if not module_name.startswith("model.language_model.layers."):
+                    continue
+                gpu_index = int(str(device).removeprefix("cuda:"))
+                text_layer_counts[gpu_index] += 1
+        model._wlw_parallelism_metadata = {
+            "mode": (
+                "pipeline_parallel"
+                if pp_num_gpus is not None and pp_num_gpus > 1
+                else "single_gpu"
+            ),
+            "requested_num_gpus": pp_num_gpus,
+            "visible_num_gpus": torch.cuda.device_count(),
+            "text_layers_on_gpu": text_layer_counts,
+            "vision_device": (
+                device_map.get("model.vision_tower")
+                if isinstance(device_map, dict)
+                else None
+            ),
+        }
         # The CLEE path consumes the base model only.  Discarding the wrapper
         # releases lm_head while preserving the vision and text backbones.
         del wrapper

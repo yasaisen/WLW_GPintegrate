@@ -8,7 +8,8 @@
       "device": "cuda",
       "dtype": "bfloat16",
       "attn_implementation": "sdpa",
-      "pp_num_gpus": null,
+      "pp_num_gpus": 4,
+      "pp_vision_split_index": 0,
       "deep_prefix_debug_log": false
     }
   },

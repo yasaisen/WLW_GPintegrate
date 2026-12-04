@@ -403,6 +403,14 @@ def main() -> None:
         help="override Person E's forward-input limit; default: read config",
     )
     parser.add_argument(
+        "--person-e-pp-num-gpus",
+        type=full_pipeline._positive_person_e_pp_num_gpus,
+        help=(
+            "override Person E's CUDA device count; production defaults to "
+            "PP4, while 1 explicitly selects the low-context single-GPU mode"
+        ),
+    )
+    parser.add_argument(
         "--pass-to-hpc-clee",
         action="store_true",
         help="stop after H and emit an explicit handoff for HPC Person E",
@@ -429,18 +437,24 @@ def main() -> None:
         raise ValueError("--pass-to-hpc-clee requires --profile production")
     if (
         executor == "local"
-        and args.max_roi_dxitem_inputs_per_forward is not None
+        and (
+            args.max_roi_dxitem_inputs_per_forward is not None
+            or args.person_e_pp_num_gpus is not None
+        )
     ):
         raise ValueError(
-            "--max_roi_dxitem_inputs_per_forward requires docker"
+            "Person E runtime overrides require docker"
         )
     if (
         args.pass_to_hpc_clee
-        and args.max_roi_dxitem_inputs_per_forward is not None
+        and (
+            args.max_roi_dxitem_inputs_per_forward is not None
+            or args.person_e_pp_num_gpus is not None
+        )
     ):
         raise ValueError(
-            "--pass-to-hpc-clee cannot be combined with a local Person E "
-            "max override; the HPC handoff is fixed at 500"
+            "--pass-to-hpc-clee cannot be combined with local Person E "
+            "overrides; the HPC handoff is fixed at roi_context=500 and PP4"
         )
 
     configs, _ = _load_profile_configs(args.profile)
@@ -466,6 +480,7 @@ def main() -> None:
             configs["clee"],
             args.max_roi_dxitem_inputs_per_forward,
             artifacts,
+            requested_pp_num_gpus=args.person_e_pp_num_gpus,
             materialize=executor == "docker" or args.pass_to_hpc_clee,
         )
     )
@@ -476,6 +491,10 @@ def main() -> None:
         ] != 500:
             raise ValueError(
                 "--pass-to-hpc-clee requires the Person E config default to be 500"
+            )
+        if clee_configuration["effective_pp_num_gpus"] != 4:
+            raise ValueError(
+                "--pass-to-hpc-clee requires the Person E config default to PP4"
             )
     source = (
         full_pipeline._load_structured_case_list_input(case_list_path)

@@ -273,6 +273,22 @@ def _positive_max_roi_dxitem_inputs_per_forward(value: str) -> int:
     return maximum
 
 
+def _positive_person_e_pp_num_gpus(value: str) -> int:
+    """Parse a strictly positive Person E GPU-count override."""
+
+    try:
+        count = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "person_e_pp_num_gpus must be an integer"
+        ) from exc
+    if count < 1:
+        raise argparse.ArgumentTypeError(
+            "person_e_pp_num_gpus must be greater than zero"
+        )
+    return count
+
+
 def _resolve_data_prefix_path(raw_path: Path) -> Path:
     """Resolve the required host directory that CaseList WSI paths are relative to."""
 
@@ -289,9 +305,10 @@ def _prepare_clee_runtime_config(
     requested_maximum: int | None,
     artifacts: Path,
     *,
+    requested_pp_num_gpus: int | None = None,
     materialize: bool,
 ) -> tuple[Path | None, dict[str, Any]]:
-    """Resolve Person E's effective forward limit and optionally persist it.
+    """Resolve Person E's forward limit and PP GPU count and persist them.
 
     Docker and SIF images carry a config copy from image-build time.  A runtime
     config is therefore mounted over that image path even when no CLI override
@@ -318,6 +335,50 @@ def _prepare_clee_runtime_config(
         else requested_maximum
     )
 
+    backend = document.get("backend")
+    model = backend.get("model") if isinstance(backend, Mapping) else None
+    configured_pp_num_gpus: int | None = None
+    if isinstance(model, Mapping) and model.get("pp_num_gpus") is not None:
+        raw_pp_num_gpus = model["pp_num_gpus"]
+        if isinstance(raw_pp_num_gpus, bool):
+            raise ValueError("Person E config pp_num_gpus must be an integer")
+        try:
+            configured_pp_num_gpus = int(raw_pp_num_gpus)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "Person E config pp_num_gpus must be an integer"
+            ) from exc
+        if configured_pp_num_gpus < 1:
+            raise ValueError("Person E config pp_num_gpus must be positive")
+    effective_pp_num_gpus = (
+        configured_pp_num_gpus
+        if requested_pp_num_gpus is None
+        else requested_pp_num_gpus
+    )
+    if requested_pp_num_gpus is not None:
+        if (
+            isinstance(requested_pp_num_gpus, bool)
+            or not isinstance(requested_pp_num_gpus, int)
+            or requested_pp_num_gpus < 1
+        ):
+            raise ValueError(
+                "Person E pp_num_gpus override must be a positive integer"
+            )
+        if not isinstance(model, dict):
+            raise ValueError(
+                "--person-e-pp-num-gpus requires a Person E backend.model config"
+            )
+        model["pp_num_gpus"] = requested_pp_num_gpus
+    if (
+        isinstance(backend, Mapping)
+        and backend.get("mode") == "native"
+        and effective_maximum == 500
+        and effective_pp_num_gpus != 4
+    ):
+        raise ValueError(
+            "Person E roi_context=500 requires effective pp_num_gpus=4"
+        )
+
     runtime_path: Path | None = None
     if materialize:
         document["max_roi_dxitem_inputs_per_forward"] = effective_maximum
@@ -336,6 +397,11 @@ def _prepare_clee_runtime_config(
         "configured_max_roi_dxitem_inputs_per_forward": configured_maximum,
         "effective_max_roi_dxitem_inputs_per_forward": effective_maximum,
         "source": "config" if requested_maximum is None else "cli",
+        "configured_pp_num_gpus": configured_pp_num_gpus,
+        "effective_pp_num_gpus": effective_pp_num_gpus,
+        "pp_num_gpus_source": (
+            "config" if requested_pp_num_gpus is None else "cli"
+        ),
         "effective_config": (
             sibling_logical_path(runtime_path)
             if runtime_path is not None
@@ -869,6 +935,8 @@ def write_clee_handoff(
         clee_configuration["effective_max_roi_dxitem_inputs_per_forward"]
     ) != 500:
         raise ValueError("HPC CLEE handoff requires an effective maximum of 500")
+    if int(clee_configuration["effective_pp_num_gpus"]) != 4:
+        raise ValueError("HPC CLEE handoff requires pp_num_gpus=4")
     path = artifacts / "clee_handoff.json"
     document = {
         "handoff_type": "WLW.PersonE.CLEE",
@@ -1333,6 +1401,14 @@ def main(*, default_executor: str | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--person-e-pp-num-gpus",
+        type=_positive_person_e_pp_num_gpus,
+        help=(
+            "override Person E's CUDA device count; production defaults to "
+            "PP4, while 1 explicitly selects the low-context single-GPU mode"
+        ),
+    )
+    parser.add_argument(
         "--pass-to-hpc-clee",
         action="store_true",
         help="stop after H and emit an explicit handoff for HPC Person E",
@@ -1359,20 +1435,26 @@ def main(*, default_executor: str | None = None) -> None:
         )
     if (
         executor == "local"
-        and args.max_roi_dxitem_inputs_per_forward is not None
+        and (
+            args.max_roi_dxitem_inputs_per_forward is not None
+            or args.person_e_pp_num_gpus is not None
+        )
     ):
         raise ValueError(
-            "--max_roi_dxitem_inputs_per_forward requires docker or sif"
+            "Person E runtime overrides require docker or sif"
         )
     if args.pass_to_hpc_clee and args.profile != "production":
         raise ValueError("--pass-to-hpc-clee requires --profile production")
     if (
         args.pass_to_hpc_clee
-        and args.max_roi_dxitem_inputs_per_forward is not None
+        and (
+            args.max_roi_dxitem_inputs_per_forward is not None
+            or args.person_e_pp_num_gpus is not None
+        )
     ):
         raise ValueError(
-            "--pass-to-hpc-clee cannot be combined with a local Person E "
-            "max override; the HPC handoff is fixed at 500"
+            "--pass-to-hpc-clee cannot be combined with local Person E "
+            "overrides; the HPC handoff is fixed at roi_context=500 and PP4"
         )
 
     configs = _load_profile_configs(args.profile)
@@ -1394,6 +1476,7 @@ def main(*, default_executor: str | None = None) -> None:
         configs["clee"],
         args.max_roi_dxitem_inputs_per_forward,
         artifacts,
+        requested_pp_num_gpus=args.person_e_pp_num_gpus,
         materialize=executor in {"docker", "sif"} or args.pass_to_hpc_clee,
     )
     if args.pass_to_hpc_clee:
@@ -1403,6 +1486,10 @@ def main(*, default_executor: str | None = None) -> None:
         ] != 500:
             raise ValueError(
                 "--pass-to-hpc-clee requires the Person E config default to be 500"
+            )
+        if clee_configuration["effective_pp_num_gpus"] != 4:
+            raise ValueError(
+                "--pass-to-hpc-clee requires the Person E config default to PP4"
             )
     if args.profile == "production":
         _assert_production_literature(literature)

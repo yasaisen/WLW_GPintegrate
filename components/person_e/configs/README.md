@@ -22,9 +22,12 @@ Threshold bundles are not runtime inputs.
 
 `backend.model.device` is normally `cuda`. `dtype` accepts `bfloat16`,
 `float16`, or `float32`; `attn_implementation` is passed to Transformers and
-defaults to `sdpa`. Set `pp_num_gpus` only when the requested number of CUDA
-devices is visible; Transformers distributes the frozen model with its device
-map.
+defaults to `sdpa`. Production uses `pp_num_gpus=4`: GPU 0 owns the vision
+modules and text layers are distributed as `[0, 11, 11, 12]` over GPUs 0-3.
+The loader fails before loading weights unless all four devices are visible;
+it never silently falls back to Transformers' automatic mapping. The
+`pp_vision_split_index` value is retained for checkpoint compatibility (the
+MedGemma PP4 policy keeps the complete vision tower on GPU 0).
 
 Set `wlw_supported_dx_items` to `null` to use the checkpoint's active label
 space as the authority. The active checkpoint enables both `Histologic_Type`

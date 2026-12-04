@@ -152,16 +152,18 @@ Runner 會同步設定 Person B 的 `top_k`、`candidate_k`、`min_chunks`，以
 `required_chunk_count`。實際生效的 config 會保存於該次輸出目錄的 `_runtime_configs/`，並記錄在
 `run_manifest.json`；CE/CDE pipeline 不使用此參數。`--chunk-num 5` 亦為等價寫法。
 
-Person E production config 的正常值是 `max_roi_dxitem_inputs_per_forward=500`。完整、CDE、CE pipeline
-未指定參數時會讀取此 config；本機 VRAM 不足時可只覆寫該次執行：
+Person E production config 的正常值是 `max_roi_dxitem_inputs_per_forward=500` 且使用 PP 4 卡，34 個
+text layers 依 `[0, 11, 11, 12]` 分配。本機只有單卡時，必須同時明確降低 context 並切換單卡模式：
 
 ```bash
 python pipeline/run_pipeline.py \
   --data-prefix-path /media/yasaisen/NAS8/for_research/datasets \
-  --max_roi_dxitem_inputs_per_forward=8
+  --max_roi_dxitem_inputs_per_forward=8 \
+  --person-e-pp-num-gpus=1
 ```
 
-Runner 會把有效 Person E config 保存於 `_runtime_configs/` 並掛載進 container；原始 config 不會被改成 8。
+Runner 會把有效 Person E config 保存於 `_runtime_configs/` 並掛載進 container；原始 config 不會被改成
+單卡或 context 8。正式 `roi_context=500` 不會自動退回單卡模式。
 
 若要把 Person E 留給 HPC，以新的輸出目錄執行：
 
@@ -181,7 +183,7 @@ python pipeline/run_Epipeline_SIF.py \
   --data-prefix-path /work/misaka13/datasets
 ```
 
-E-only runner 只接受由 `--pass-to-hpc-clee` 明確產生的 handoff，會以 500 完成 Person E，將 I 寫回
+E-only runner 只接受由 `--pass-to-hpc-clee` 明確產生、且設定為 500 + PP4 的 handoff，將 I 寫回
 各案目錄，並另存 `E_run_manifest.json`。這套 handoff 同樣適用於 `run_CDEpipeline.py` 與
 `run_CEpipeline.py`。
 
