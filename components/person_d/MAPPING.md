@@ -26,11 +26,10 @@ assets in step.
    the same condition in the query's criteria; when their conditions differ the label is ambiguous
    and dropped (`ambiguous_label`).
 4. An **unreachable** criteria option is one no vocabulary label reaches, so it cannot itself
-   produce a condition hit. Under the production `forward_all_informative` policy it does not
-   block other observed evidence: PLIP or CONCH hitting any reachable `Must_True`, `Must_False`,
-   `High_Possibly_True`, or `Low_Possibly_True` option forwards the ROI. Under the retained
-   `strict_match` compatibility policy, unreachable Must options remain unverified and block
-   selection according to `unverified_must_true`.
+   produce a condition hit. It remains auditable but does not block another observed passing
+   condition. PLIP or CONCH hitting any reachable `Must_True`, `High_Possibly_True`, or
+   `Low_Possibly_True` option forwards the ROI; `Must_False`, `Negligible`, and `Not_Mentioned`
+   do not forward and do not veto a separate passing hit.
 
 ## Unreachable criteria options by category
 

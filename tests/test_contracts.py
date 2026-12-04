@@ -75,6 +75,15 @@ class ContractTests(unittest.TestCase):
     def test_canonical_inputs_validate(self) -> None:
         validate_artifact(build_example_artifact("person-b/example-test"))
         validate_artifact(example_report_tables())
+        validate_artifact(
+            json.loads(
+                (
+                    ROOT
+                    / "components/person_d/examples/J_attributes.expected.json"
+                ).read_text(encoding="utf-8")
+            ),
+            "J.VisualAttributes",
+        )
         validate_case_list_input(json.loads(CASE_FIXTURE.read_text(encoding="utf-8")))
 
     def test_case_list_allows_ignored_structured_report_but_rejects_roi_fields(

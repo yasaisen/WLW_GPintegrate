@@ -25,6 +25,7 @@ SIF_IMAGES = {
     "query_generation": ("WLW_SIF_PERSON_A", "wlw-person-a_0.10.0.sif"),
     "knowledge_retrieval": ("WLW_SIF_PERSON_B", "wlw-person-b_0.5.0.sif"),
     "interest_pattern": ("WLW_SIF_PERSON_C", "wlw-person-c_0.5.0.sif"),
+    "visual_attribute_extraction": ("WLW_SIF_PERSON_D", "wlw-person-d_0.4.0.sif"),
     "visual_filter": ("WLW_SIF_PERSON_D", "wlw-person-d_0.4.0.sif"),
     "clee": ("WLW_SIF_PERSON_E", "wlw-person-e_1.2.0.sif"),
 }
@@ -34,7 +35,8 @@ COMPONENT_MODULES = {
     "query_generation": "components.person_a.query_generation",
     "knowledge_retrieval": "components.person_b.knowledge_retrieval",
     "interest_pattern": "components.person_c.interest_pattern",
-    "visual_filter": "components.person_d.visual_filter",
+    "visual_attribute_extraction": "components.person_d.visual_attribute_extraction",
+    "visual_filter": "components.person_d.matching_filter",
     "clee": "components.person_e.clee",
 }
 
@@ -42,7 +44,7 @@ GPU_STAGES = {
     "query_generation",
     "knowledge_retrieval",
     "interest_pattern",
-    "visual_filter",
+    "visual_attribute_extraction",
     "clee",
 }
 

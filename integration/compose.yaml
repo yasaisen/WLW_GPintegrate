@@ -81,7 +81,7 @@ services:
       - --config
       - /app/components/person_a/configs/query_generation.production.json
 
-  visual-filter:
+  visual-attribute-extraction:
     <<: *common
     image: wlw/person-d:0.4.0-lab24-production
     gpus: all
@@ -91,11 +91,29 @@ services:
     depends_on:
       interest-pattern:
         condition: service_completed_successfully
+    command:
+      - --input
+      - /run/output/pipeline/cases/${CASE_ID:-S1202317}/E_rois.json
+      - --output
+      - /run/output/pipeline/cases/${CASE_ID:-S1202317}/J_attributes.json
+      - --config
+      - /app/components/person_d/configs/native.json
+
+  visual-filter:
+    <<: *common
+    image: wlw/person-d:0.4.0-lab24-production
+    build:
+      context: ..
+      dockerfile: components/person_d/Dockerfile
+    entrypoint: ["python", "-m", "components.person_d.matching_filter"]
+    depends_on:
+      visual-attribute-extraction:
+        condition: service_completed_successfully
       query-generation:
         condition: service_completed_successfully
     command:
       - --input
-      - /run/output/pipeline/cases/${CASE_ID:-S1202317}/E_rois.json
+      - /run/output/pipeline/cases/${CASE_ID:-S1202317}/J_attributes.json
       - --input
       - /run/output/pipeline/cases/${CASE_ID:-S1202317}/G_queries.json
       - --output

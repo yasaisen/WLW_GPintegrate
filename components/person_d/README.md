@@ -1,12 +1,18 @@
 # Person D: Visual Attribute Extraction and Matching Filter
 
 Owner: person_D. Component version `0.4.0` (`component.yaml`, config `component_version`
-`person-d/visual-filter:0.4.0`, image tag `wlw/person-d:0.4.0`).
+`person-d/visual-attributes:0.4.0`, image tag `wlw/person-d:0.4.0`).
 
-`visual_filter` consumes `E.ROIs@2.0` and `G.VisualAttributeQueries@2.0` and writes
-`H.MatchedROIs@2.0` (schemas in `contracts/schemas/`). Every E ROI is kept with its upstream
-`selection_history`, and `visual_attributes_matching_filter` events are appended at a fixed
-granularity:
+Person D is two independent stages with a persisted contract boundary:
+
+| Stage | Input | Output | Pixel/model access |
+|---|---|---|---|
+| `visual_attribute_extraction.py` | `E.ROIs@2.0` | `J.VisualAttributes@2.0` (`J_attributes.json`) | Reads every E ROI; PLIP + CONCH in native mode |
+| `matching_filter.py` | `J.VisualAttributes@2.0` + `G.VisualAttributeQueries@2.0` | `H.MatchedROIs@2.0` | None; uses only serialized J predictions |
+
+J retains every E ROI and stores the consensus attributes plus both models' complete predictions,
+decisions and all option scores without display-oriented rounding. H retains those fields and appends
+`visual_attributes_matching_filter` events at a fixed granularity:
 
 | Level | When | Linkage fields | Reasons |
 |---|---|---|---|
@@ -21,16 +27,16 @@ only where no query exists to link to.
 | Mode | Config | Behavior |
 |---|---|---|
 | `example` | `configs/example.json` | Contract-only stub for the repository pipeline test. No image or model; every ROI is `skipped` (`example_stub_no_evaluation`). |
-| `native` | `configs/native.json` | PLIP + CONCH visual attribute extraction, then matching against G `diagnosticCriteria`. |
+| `native` | `configs/native.json` | PLIP + CONCH extraction into J, then a separate J/G matching process. |
 | `native` (smoke) | `configs/native.smoke.json` | Same path with random-initialised CONCH weights, for verifying the pipeline without gated CONCH access. Decisions have no diagnostic meaning. |
 
-## Input validation (both modes)
+## Input validation
 
-`validate_inputs` (`visual_filter.py`) runs before either mode builds H, so `example` and `native`
-accept or reject the same E/G pair:
+The extraction boundary validates E identity and every ROI's geometry before it writes J. The
+matching boundary validates J/G identity and linkage before it writes H:
 
-- E/G `case_id` and `data_mode` are equal; H keeps that `data_mode`.
-- The E/G stain sets are equal, every `referenceWSI` names a known stain, every query's `dx_pair_id`
+- J/G `case_id` and `data_mode` are equal; H keeps that `data_mode`.
+- The J/G stain sets are equal, every `referenceWSI` names a known stain, every query's `dx_pair_id`
   equals its DxItem's, and `roi_id` and `query_id` do not repeat.
 - Every mapped query has a `diagnosticCriteria` whose `version` is the supported criteria version
   (`1.2.1`, the `criteria_version` of `mapping_acceptance.json`, as in the metadata contract) and,
@@ -45,7 +51,8 @@ resampled, so a crop of any other size fails; WSI regions are always resampled t
 
 ## Asset integrity
 
-`native` mode fails before writing H when a reference asset differs from the digest in its config:
+`native` mode fails before writing J or H when a reference asset needed by that stage differs from
+the digest in its config:
 
 | Asset | Config key | Checked |
 |---|---|---|
@@ -84,9 +91,8 @@ version:
 | Unreachable criteria option, not a prediction target | 14 | Only `Unable to confirm` remains outside the scored vocabulary; low confidence is represented by `Absent`, `N/A`, or no effective label. |
 | Unreachable morphology, NOS, or misplaced criteria option | 0 | Prompt asset 1.2.0 covers all such diagnosticCriteria 1.2.1 options. |
 
-A condition on an unreachable option cannot itself be hit. Under the production
-`forward_all_informative` policy it does not block other observed evidence; the retained
-`strict_match` compatibility policy still audits unreachable Must conditions as unverified.
+A condition on an unreachable option cannot itself be hit. It remains auditable but does not block
+another observed passing condition.
 `tests/test_mapping.py` checks that the acceptance file covers every criteria option,
 follows the mapping rule, classifies every unreachable option, matches `MAPPING.md`, and matches the
 reference assets when they are present; `verify_assets` checks the assets against it as well. A
@@ -111,24 +117,27 @@ change to the prompt asset or the label map therefore needs a new acceptance fil
    `Pattern` and `Specific_Sub_Architectures` apply the threshold first and then keep options within
    `multi_select_margin` of the best. Only labels both
    models agree on are kept (`roi.visualAttrs`); per-model predictions, threshold/fallback decision
-   audits, and scores go to `roi.visualAttrs_info.models`. Model agreement is not a forwarding
-   requirement in the next step.
+   audits, and every option score go to `roi.visualAttrs_info.models`. This is persisted as
+   `J.VisualAttributes@2.0` before matching starts. Every E ROI is extracted exactly once, including
+   non-reference stains and cases whose G queries will later be unmapped.
 3. **Visual Attribute Matching Filter** (`matching_filter.py`): each PLIP and CONCH prediction is
-   independently mapped to criteria options through `criteria_label_map.json`, then exact, then
-   case-insensitive matching. Under production policy `forward_all_informative`, an ROI/query is
+   read from J and independently mapped to criteria options through `criteria_label_map.json`, then exact, then
+   case-insensitive matching. Under the fixed `condition_allowlist` rule, an ROI/query is
    `selected` (`informative_visual_attributes_forwarded`) when either model maps at least
    `min_evaluated_attributes` unique attributes to any of `Must_True`, `High_Possibly_True`,
-   `Low_Possibly_True`, or `Must_False`. Condition polarity, model disagreement, missing Must
-   conditions, unreachable Must options, and the historical weighted score do not block forwarding.
-   If neither model supplies informative evidence it is `skipped` (`insufficient_visual_evidence`).
+   or `Low_Possibly_True`. `Must_False`, `Negligible`, and `Not_Mentioned` do not forward an ROI and
+   do not veto a separate passing hit. Model disagreement, missing Must conditions, unreachable Must
+   options, and the historical weighted score remain audit-only. If neither model supplies a passing
+   condition it is `skipped` (`insufficient_visual_evidence`).
 
    `roi.visualAttrs_info.matching.<query_id>` records `condition_hits` with model, attribute, label,
    and criteria option; per-model mapped attributes and audit scores; consensus attributes and score;
-   Must/reachability diagnostics; and the exact selection policy. The former Must/score-gated behavior
-   remains available only as `selection_policy: strict_match` for compatibility testing.
+   Must/reachability diagnostics; and the fixed selection rule. There is no strict or score-gated
+   matching strategy.
 
 Other `skipped` reasons: `stain_not_in_reference_wsi`, `no_visual_attr_query`, `query_unmapped`,
-`no_diagnostic_pair`. Models load only when at least one reference-WSI ROI has a mapped query.
+`no_diagnostic_pair`. Matching never reads a WSI and never loads PLIP or CONCH. Extraction loads the
+models when E contains at least one ROI; an empty-ROI E writes J without loading them.
 
 ## Runtime
 
@@ -204,8 +213,13 @@ Log in with `hf auth login` in your own shell; never put a token in config, code
 ## CLI
 
 ```bash
-python -m components.person_d.visual_filter \
+python -m components.person_d.visual_attribute_extraction \
   --input ../run/output/work/E_rois.json \
+  --output ../run/output/work/J_attributes.json \
+  --config components/person_d/configs/native.json
+
+python -m components.person_d.matching_filter \
+  --input ../run/output/work/J_attributes.json \
   --input ../run/output/work/G_queries.json \
   --output ../run/output/work/H_matches.json \
   --config components/person_d/configs/native.json
@@ -221,6 +235,16 @@ docker run --rm --gpus all \
   -v "$(pwd)/../run:/run" \
   wlw/person-d:0.4.0 \
   --input /run/input/person_d/E_rois.json \
+  --output /run/output/person_d/J_attributes.json \
+  --config /app/components/person_d/configs/native.json
+
+docker run --rm \
+  --entrypoint python3 \
+  -v "$(pwd)/../reference:/reference:ro" \
+  -v "$(pwd)/../run:/run" \
+  wlw/person-d:0.4.0 \
+  -m components.person_d.matching_filter \
+  --input /run/output/person_d/J_attributes.json \
   --input /run/input/person_d/G_queries.json \
   --output /run/output/person_d/H_matches.json \
   --config /app/components/person_d/configs/native.json
@@ -237,12 +261,12 @@ docker run --rm --entrypoint python3 wlw/person-d:0.4.0-test \
 
 The image sets `TORCHINDUCTOR_CACHE_DIR=/run/cache/person_d/torchinductor` so that it also runs under
 a UID without a passwd entry, as `integration/compose.yaml` does. torch creates that directory empty;
-apart from H, nothing else is written.
+apart from J and H, nothing else is written.
 
 ## Canonical example and tests
 
 `examples/` holds a de-identified E/G pair, an empty-ROI E, a synthetic generic tiled TIFF, exact
-expected H for `example` mode and for the native empty-ROI case, and a structure check for the native
+expected J and H for `example` mode and for the native empty-ROI case, and a structure check for the native
 model run (`check_native_structure.py`); see `examples/README.md` for commands and comparison.
 
 ```bash
@@ -272,43 +296,26 @@ produces, and `examples/person_c_integration/README.md` has the steps, the fixtu
 - **WSI**: generated: a synthetic pyramidal generic tiled TIFF (30000 × 20000 px, levels 1/4/16,
   MPP 0.25) with tissue-like texture inside the four ROI boxes, mounted read-only at
   `/example/example-he.svs`.
-- **Run**: historical image `wlw/person-d:0.2.0`, UID 1000, GPU,
-  `configs/native.example.json`, few-shot tree 1.0.1; about 2 min. Re-benchmark 0.4.0 before using
-  these numbers for capacity planning.
-
-Historical 0.2.0 `strict_match` results:
-
-- Every ROI passes the `roi_wh` / MPP check and is read at exactly `main_info.roi_wh` (800 × 550,
-  1500 × 1300, 2048 × 1229, 500 × 500); the large ROI is read from the 4× level in 0.84 s.
-- H validates. ROI ids and order, the upstream `selection_history`, `level0_info`, `main_info` and
-  `filepath` are unchanged; the IHC stain is kept with `roi_num` 0.
-- 12 query-level events, each with the full `case_id + stain_id + roi_id + dx_pair_id + query_id`
-  key. On all four ROIs: query 001 `skipped` (`insufficient_visual_evidence`: its 3 Must_True
-  attributes are not evaluated, and 3 attributes carry Must_False options the vocabulary cannot
-  reach), 004 `selected`, 005 `rejected` (`score_below_threshold`), with 5 to 9 evaluated attributes
-  per ROI; these outcomes describe the archived historical strict rule, not the current canonical
-  structure.
-- Under 0.4.0 production `forward_all_informative`, query 001, 004 and 005 instead forward whenever
-  either model supplies an informative condition hit; this integration benchmark has not yet been
-  rerun with 0.4.0.
+- **Expected run**: E becomes J first; J must retain all four HE ROIs with complete PLIP／CONCH
+  predictions. Matching then produces 12 query-level events with the full
+  `case_id + stain_id + roi_id + dx_pair_id + query_id` key. Query 001, 004 and 005 forward only
+  when either model hits `Must_True`, `High_Possibly_True`, or `Low_Possibly_True`.
 - OpenSlide 3.4.1 in the image does not report an MPP for a generic TIFF; person_d uses the MPPs
   in E, so this does not affect the result.
 
 ## Failure conditions
 
-In both modes the process exits non-zero and writes no H when: E/G `case_id`, `data_mode`, or stain
-sets differ; `referenceWSI` names an unknown stain; a query's `dx_pair_id` differs from its DxItem;
+Extraction exits non-zero and writes no J when E identity or ROI geometry is invalid, or when a
+required WSI, crop, prompt, checkpoint, prototype image, CUDA device, or model inference fails.
+
+Matching exits non-zero and writes no H when: J/G `case_id`, `data_mode`, or stain sets differ;
+`referenceWSI` names an unknown stain; a query's `dx_pair_id` differs from its DxItem;
 `roi_id` or `query_id` repeats; a mapped query's `diagnosticCriteria` has a `version` other than
 `1.2.1`, or lacks `version`, `visualAttrs`, or an attribute's `options` / `conditions`; or a ROI's
 metadata geometry is invalid.
 
-In `native` mode it also fails when: a ROI lies outside the WSI or its `roi_path` crop is not exactly
-`roi_wh` pixels; the prompt asset or label map is missing or differs from its configured SHA-256; a
-ROI crop, WSI, weight, or example directory needed for extraction is missing; a weight, a PLIP support
-file or the example tree differs from its configured digest; an example file lies outside a
-`<group>/<attribute>/<option>/` image folder; an example image is unreadable; the configured CUDA
-device is unavailable; `diagnosticCriteria.version` differs from the label map; or model inference
-fails.
+Native matching also fails when the label map is missing or differs from its configured SHA-256, or
+when `diagnosticCriteria.version` differs from the label map.
 
 ## Limitations
 
@@ -322,9 +329,9 @@ fails.
 - Prompt asset 1.2.0 covers every morphology, NOS, and correctly filed criteria option. The remaining
   14 unreachable options are `Unable to confirm`, which are intentionally represented by low-score
   fallback or model disagreement rather than learned visual classes (`MAPPING.md`).
-- `forward_all_informative` intentionally favors recall: one model can forward an ROI even when the
-  other model disagrees or supplies only uninformative evidence. Downstream Person E must decide the
-  evidential value; Person D's Must and signed scores are audit-only in this policy.
+- The condition allowlist lets one model forward an ROI even when the other model disagrees or hits a
+  non-forwarding condition. `Must_False`, `Negligible`, and `Not_Mentioned` never count toward the
+  forwarding threshold; Must diagnostics and signed scores are audit-only.
 - `Cuboidal/Columnar` remains ambiguous when `Cuboidal` and `Columnar` carry different conditions.
 - 49 of the 123 vocabulary options have no example images and receive no prototype score: 14 options
   of the original 17 attributes and all 35 options of the 7 added attributes.
@@ -341,10 +348,12 @@ fails.
 
 ## Changelog
 
-- `0.4.0`: production matching uses `forward_all_informative`: either PLIP or CONCH may forward an
-  ROI by hitting any Must_True, High_Possibly_True, Low_Possibly_True, or Must_False condition.
-  Model disagreement, Must polarity, and signed score no longer block forwarding; per-model
-  condition hits and the former strict audit are preserved in H.
+- Unreleased: split Person D into `E -> J` extraction and `J + G -> H` matching processes; add the
+  `J.VisualAttributes@2.0` contract and `J_attributes.json` pipeline artifact. Replace all selectable
+  matching strategies with one fixed condition allowlist.
+  `Must_True`, `High_Possibly_True`, and `Low_Possibly_True` forward; `Must_False`, `Negligible`, and
+  `Not_Mentioned` do not forward and do not veto a separate passing hit. Obsolete strategy,
+  score-threshold, and unverified-Must settings are rejected.
 - `0.3.0`: prompt asset 1.2.0 expands the vocabulary from 105 to 123 options, covers all 16 missing
   morphology options and both generic NOS options, and moves `One to several layers` to the correct
   attribute; few-shot tree 1.1.0 supplies independently managed WHO-corpus exemplars for all 19

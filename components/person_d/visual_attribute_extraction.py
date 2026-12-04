@@ -21,9 +21,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
@@ -40,10 +41,14 @@ from components.person_d.assets import (
     tree_sha256,
     validate_example_layout,
 )
+from components.person_d.geometry import roi_geometry
+from contracts.metadata import single_case
 from contracts.paths import resolve_person_reference_path, sibling_logical_path
+from contracts.runtime import cli_parser, load_config, load_inputs, write_artifact
 
 
 MODEL_NAMES = ("PLIP", "CONCH")
+NATIVE_BACKEND = "plip+conch"
 
 
 @dataclass(frozen=True)
@@ -1193,3 +1198,208 @@ def load_extractor(config: Mapping[str, Any], device: str) -> VisualAttributeExt
     extractor = VisualAttributeExtractor(vocabulary, settings, classifiers)
     extractor.example_tree = example_tree
     return extractor
+
+
+# ============================================================
+# J.VisualAttributes stage
+# ============================================================
+
+def _producer(config: Mapping[str, Any], mode: str) -> str:
+    producer = config.get("component_version")
+    if config.get("mode") != mode or not isinstance(producer, str) or not producer:
+        raise ValueError(
+            f"Person D {mode} extraction requires component_version and mode={mode!r}"
+        )
+    return producer
+
+
+def _validate_e(e_artifact: Mapping[str, Any]) -> str:
+    case = single_case(dict(e_artifact))
+    if e_artifact.get("case_id") != case.get("case_id"):
+        raise ValueError("E case_id does not match its payload case")
+    for block in case["tissue_blocks"]:
+        for stain in block["stains"]:
+            for roi in stain["roi_list"]:
+                roi_geometry(roi)
+    return str(e_artifact["case_id"])
+
+
+def _model_summary(models: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        name: {
+            category: {
+                attribute: {
+                    "prediction": info["prediction"],
+                    "decision": {
+                        **info["decision"],
+                        "best_scored_similarity": float(
+                            info["decision"]["best_scored_similarity"]
+                        ),
+                    },
+                    "scores": {
+                        option: float(score)
+                        for option, score in info["scores"].items()
+                    },
+                }
+                for attribute, info in attributes.items()
+            }
+            for category, attributes in prediction.items()
+        }
+        for name, prediction in models.items()
+    }
+
+
+def _reference_versions(
+    e_artifact: Mapping[str, Any], extraction_entry: Mapping[str, Any]
+) -> dict[str, Any]:
+    references = deepcopy(e_artifact["payload"].get("reference_versions", {}))
+    own_entries = {
+        "roi_source": {
+            "artifact_id": e_artifact["artifact_id"],
+            "producer": e_artifact["producer"],
+            "reference_versions": deepcopy(
+                e_artifact["payload"].get("reference_versions", {})
+            ),
+        },
+        "visual_attribute_extraction": deepcopy(dict(extraction_entry)),
+    }
+    collisions = set(own_entries) & set(references)
+    if collisions:
+        raise ValueError(f"E reference_versions already defines {sorted(collisions)}")
+    references.update(own_entries)
+    return references
+
+
+def build_example_artifact(
+    e_artifact: dict[str, Any], config: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Build a contract-valid J stub without loading images or models."""
+
+    case_id = _validate_e(e_artifact)
+    producer = _producer(config, "example")
+    payload = deepcopy(e_artifact["payload"])
+    for block in payload["case_list"][0]["tissue_blocks"]:
+        for stain in block["stains"]:
+            for roi in stain["roi_list"]:
+                roi["visualAttrs"] = {}
+                roi["visualAttrs_info"] = {
+                    "status": "skipped",
+                    "backend": "example_stub",
+                    "producer": producer,
+                    "reason": "example_stub_no_evaluation",
+                    "implemented": False,
+                }
+            stain["roi_num"] = len(stain["roi_list"])
+    payload["reference_versions"] = _reference_versions(
+        e_artifact,
+        {
+            "backend": "example_stub",
+            "implemented": False,
+            "purpose": "contract smoke test",
+            "models_loaded": False,
+        },
+    )
+    return {
+        "contract": "J.VisualAttributes",
+        "schema_version": "2.0",
+        "artifact_id": f"J-example-{case_id}",
+        "case_id": case_id,
+        "producer": producer,
+        "payload": payload,
+    }
+
+
+def build_native_artifact(
+    e_artifact: dict[str, Any],
+    config: Mapping[str, Any],
+    *,
+    extractor_factory: Callable[[], Any],
+    image_reader: Any,
+    extraction_info: Mapping[str, Any],
+    vocabulary: Mapping[str, Mapping[str, List[str]]],
+) -> dict[str, Any]:
+    """Extract every E ROI exactly once and return J.VisualAttributes."""
+
+    case_id = _validate_e(e_artifact)
+    producer = _producer(config, "native")
+    payload = deepcopy(e_artifact["payload"])
+    extractor = None
+    for block in payload["case_list"][0]["tissue_blocks"]:
+        for stain in block["stains"]:
+            for roi in stain["roi_list"]:
+                if extractor is None:
+                    extractor = extractor_factory()
+                extraction = extractor.extract(image_reader.read(stain, roi))
+                roi["visualAttrs"] = deepcopy(extraction["consistent"])
+                roi["visualAttrs_info"] = {
+                    "status": "extracted",
+                    "backend": NATIVE_BACKEND,
+                    "producer": producer,
+                    "models": _model_summary(extraction["models"]),
+                }
+            stain["roi_num"] = len(stain["roi_list"])
+
+    extraction_entry = {
+        **deepcopy(dict(extraction_info)),
+        "vocabulary": deepcopy(dict(vocabulary)),
+        "models_loaded": extractor is not None,
+        **(
+            {"example_prototypes": extractor.example_metadata()}
+            if extractor is not None
+            else {}
+        ),
+        **(
+            {"example_tree": dict(extractor.example_tree)}
+            if getattr(extractor, "example_tree", None)
+            else {}
+        ),
+    }
+    payload["reference_versions"] = _reference_versions(
+        e_artifact, extraction_entry
+    )
+    return {
+        "contract": "J.VisualAttributes",
+        "schema_version": "2.0",
+        "artifact_id": f"J-{case_id}",
+        "case_id": case_id,
+        "producer": producer,
+        "payload": payload,
+    }
+
+
+def _run_native(
+    e_artifact: dict[str, Any], config: Mapping[str, Any]
+) -> dict[str, Any]:
+    from components.person_d.roi_reader import ROIImageReader
+
+    device = config.get("device")
+    if not isinstance(device, str) or not device:
+        raise ValueError("Person D native config requires a device")
+    extraction_config = config["extraction"]
+    prompt_document = load_prompt_document(extraction_config)[1]
+    with ROIImageReader() as reader:
+        return build_native_artifact(
+            e_artifact,
+            config,
+            extractor_factory=lambda: load_extractor(extraction_config, device),
+            image_reader=reader,
+            extraction_info=extraction_provenance(extraction_config, device),
+            vocabulary=prompt_document["attributes"],
+        )
+
+
+def main() -> None:
+    args = cli_parser(
+        "丁: extract visual attributes from every E ROI into J"
+    ).parse_args()
+    inputs = load_inputs(args.input, ["E.ROIs"])
+    config = load_config(args.config)
+    if config.get("mode") == "native":
+        artifact = _run_native(inputs["E.ROIs"], config)
+    else:
+        artifact = build_example_artifact(inputs["E.ROIs"], config)
+    write_artifact(artifact, args.output, "J.VisualAttributes")
+
+
+if __name__ == "__main__":
+    main()

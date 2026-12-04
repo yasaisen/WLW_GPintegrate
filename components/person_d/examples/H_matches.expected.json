@@ -3,7 +3,7 @@
   "schema_version": "2.0",
   "artifact_id": "H-example-case-001",
   "case_id": "case-001",
-  "producer": "person-d/visual-filter:0.4.0",
+  "producer": "person-d/visual-attributes:0.4.0",
   "payload": {
     "data_mode": "inference",
     "DxItem_list": [
@@ -27,9 +27,31 @@
         "sha256": "bd9517d2d7a13f9f1eedba2da762960e3eb253a467666c61f0d4908b17744284",
         "purpose": "condition-free schema for synthetic criteria fixtures"
       },
-      "example_visual_stub": {
+      "roi_source": {
+        "artifact_id": "E-case-001",
+        "producer": "person-c/interest-pattern:0.3.0",
+        "reference_versions": {
+          "dx_candidates": {
+            "source_name": "DxStructuredCandidates_integrated.json",
+            "source_path": "example://DxStructuredCandidates_integrated.json",
+            "sha256": "9de99e2380107d97029fb07a21b2c04df2579e28f4e18d6955adf548248fc694"
+          }
+        }
+      },
+      "visual_attribute_source": {
+        "artifact_id": "J-example-case-001",
+        "producer": "person-d/visual-attributes:0.4.0",
+        "schema_version": "2.0"
+      },
+      "visual_attribute_extraction": {
+        "backend": "example_stub",
         "implemented": false,
-        "purpose": "contract smoke test"
+        "purpose": "contract smoke test",
+        "models_loaded": false
+      },
+      "visual_matching_filter": {
+        "enabled": false,
+        "behavior": "example_stub_no_evaluation"
       }
     },
     "case_list": [
@@ -116,8 +138,13 @@
                     "DxPair": null,
                     "visualAttrs": {},
                     "visualAttrs_info": {
+                      "status": "skipped",
+                      "backend": "example_stub",
+                      "producer": "person-d/visual-attributes:0.4.0",
+                      "reason": "example_stub_no_evaluation",
                       "implemented": false,
-                      "purpose": "contract smoke test"
+                      "matching_enabled": false,
+                      "matching": {}
                     },
                     "selection_history": [
                       {
@@ -137,9 +164,11 @@
                         "action": "legality_evaluated",
                         "status": "skipped",
                         "selected": false,
-                        "reason": "example_stub_no_evaluation",
-                        "producer": "person-d/visual-filter:0.4.0",
-                        "dx_pair_id": "case-001-dx-001"
+                        "reason": "stain_not_in_reference_wsi",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-001",
+                        "criteria_status": "mapped"
                       },
                       {
                         "stage": "visual_attributes_matching_filter",
@@ -148,9 +177,50 @@
                         "action": "legality_evaluated",
                         "status": "skipped",
                         "selected": false,
-                        "reason": "example_stub_no_evaluation",
-                        "producer": "person-d/visual-filter:0.4.0",
-                        "dx_pair_id": "case-001-dx-002"
+                        "reason": "stain_not_in_reference_wsi",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-004",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "stain_not_in_reference_wsi",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-005",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "stain_not_in_reference_wsi",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-002",
+                        "query_id": "case-001-query-002",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "stain_not_in_reference_wsi",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-002",
+                        "query_id": "case-001-query-003",
+                        "criteria_status": "unmapped"
                       }
                     ]
                   },
@@ -208,8 +278,13 @@
                     "DxPair": null,
                     "visualAttrs": {},
                     "visualAttrs_info": {
+                      "status": "skipped",
+                      "backend": "example_stub",
+                      "producer": "person-d/visual-attributes:0.4.0",
+                      "reason": "example_stub_no_evaluation",
                       "implemented": false,
-                      "purpose": "contract smoke test"
+                      "matching_enabled": false,
+                      "matching": {}
                     },
                     "selection_history": [
                       {
@@ -229,9 +304,11 @@
                         "action": "legality_evaluated",
                         "status": "skipped",
                         "selected": false,
-                        "reason": "example_stub_no_evaluation",
-                        "producer": "person-d/visual-filter:0.4.0",
-                        "dx_pair_id": "case-001-dx-001"
+                        "reason": "stain_not_in_reference_wsi",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-001",
+                        "criteria_status": "mapped"
                       },
                       {
                         "stage": "visual_attributes_matching_filter",
@@ -240,9 +317,50 @@
                         "action": "legality_evaluated",
                         "status": "skipped",
                         "selected": false,
-                        "reason": "example_stub_no_evaluation",
-                        "producer": "person-d/visual-filter:0.4.0",
-                        "dx_pair_id": "case-001-dx-002"
+                        "reason": "stain_not_in_reference_wsi",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-004",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "stain_not_in_reference_wsi",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-005",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "stain_not_in_reference_wsi",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-002",
+                        "query_id": "case-001-query-002",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "stain_not_in_reference_wsi",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-002",
+                        "query_id": "case-001-query-003",
+                        "criteria_status": "unmapped"
                       }
                     ]
                   }
@@ -310,8 +428,13 @@
                     "DxPair": null,
                     "visualAttrs": {},
                     "visualAttrs_info": {
+                      "status": "skipped",
+                      "backend": "example_stub",
+                      "producer": "person-d/visual-attributes:0.4.0",
+                      "reason": "example_stub_no_evaluation",
                       "implemented": false,
-                      "purpose": "contract smoke test"
+                      "matching_enabled": false,
+                      "matching": {}
                     },
                     "selection_history": [
                       {
@@ -332,8 +455,10 @@
                         "status": "skipped",
                         "selected": false,
                         "reason": "example_stub_no_evaluation",
-                        "producer": "person-d/visual-filter:0.4.0",
-                        "dx_pair_id": "case-001-dx-001"
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-001",
+                        "criteria_status": "mapped"
                       },
                       {
                         "stage": "visual_attributes_matching_filter",
@@ -343,8 +468,49 @@
                         "status": "skipped",
                         "selected": false,
                         "reason": "example_stub_no_evaluation",
-                        "producer": "person-d/visual-filter:0.4.0",
-                        "dx_pair_id": "case-001-dx-002"
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-004",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "example_stub_no_evaluation",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-005",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "example_stub_no_evaluation",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-002",
+                        "query_id": "case-001-query-002",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "query_unmapped",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-002",
+                        "query_id": "case-001-query-003",
+                        "criteria_status": "unmapped"
                       }
                     ]
                   },
@@ -402,8 +568,13 @@
                     "DxPair": null,
                     "visualAttrs": {},
                     "visualAttrs_info": {
+                      "status": "skipped",
+                      "backend": "example_stub",
+                      "producer": "person-d/visual-attributes:0.4.0",
+                      "reason": "example_stub_no_evaluation",
                       "implemented": false,
-                      "purpose": "contract smoke test"
+                      "matching_enabled": false,
+                      "matching": {}
                     },
                     "selection_history": [
                       {
@@ -424,8 +595,10 @@
                         "status": "skipped",
                         "selected": false,
                         "reason": "example_stub_no_evaluation",
-                        "producer": "person-d/visual-filter:0.4.0",
-                        "dx_pair_id": "case-001-dx-001"
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-001",
+                        "criteria_status": "mapped"
                       },
                       {
                         "stage": "visual_attributes_matching_filter",
@@ -435,8 +608,49 @@
                         "status": "skipped",
                         "selected": false,
                         "reason": "example_stub_no_evaluation",
-                        "producer": "person-d/visual-filter:0.4.0",
-                        "dx_pair_id": "case-001-dx-002"
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-004",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "example_stub_no_evaluation",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-001",
+                        "query_id": "case-001-query-005",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "example_stub_no_evaluation",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-002",
+                        "query_id": "case-001-query-002",
+                        "criteria_status": "mapped"
+                      },
+                      {
+                        "stage": "visual_attributes_matching_filter",
+                        "owner": "person_D",
+                        "artifact_contract": "H.MatchedROIs",
+                        "action": "legality_evaluated",
+                        "status": "skipped",
+                        "selected": false,
+                        "reason": "query_unmapped",
+                        "producer": "person-d/visual-attributes:0.4.0",
+                        "dx_pair_id": "case-001-dx-002",
+                        "query_id": "case-001-query-003",
+                        "criteria_status": "unmapped"
                       }
                     ]
                   }

@@ -1,0 +1,340 @@
+{
+  "contract": "J.VisualAttributes",
+  "schema_version": "2.0",
+  "artifact_id": "J-case-001",
+  "case_id": "case-001",
+  "producer": "person-d/visual-attributes:0.4.0",
+  "payload": {
+    "data_mode": "inference",
+    "DxItem_list": [
+      "Angiolymphatic_permeation",
+      "Architectural_pattern_of_DCIS",
+      "Deep_fascia",
+      "E-cadherin",
+      "ER_status",
+      "Extensive_intraductal_component",
+      "Extranodal_involvement",
+      "FISH_CEP17",
+      "FISH_HER2",
+      "FISH_HER2_Ratio",
+      "GATA3",
+      "Her-2/neu_status",
+      "Histologic_Grade",
+      "Histologic_Type",
+      "Ki-67_labeling_index",
+      "Lymph_node_status",
+      "Margins",
+      "Microcalcification",
+      "Necrosis_of_DCIS",
+      "Nipple",
+      "Nuclear_grade_of_DCIS",
+      "PR_status",
+      "Pathological_TNM_stage",
+      "Perineural_invasion",
+      "Skin",
+      "TNM_descriptors",
+      "TRPS1",
+      "Treatment_Effect",
+      "Tumor_focality",
+      "Tumor_infiltrating_lymphocytes_(TILs)",
+      "p63",
+      "pM_Category",
+      "pN_Category",
+      "pT_Category",
+      "size_of_invasive_carcinoma",
+      "Tubular_formation",
+      "Nuclear_pleomorphism",
+      "Mitotic_count"
+    ],
+    "reference_versions": {
+      "dx_candidates": {
+        "source_name": "DxStructuredCandidates_integrated.json",
+        "source_path": "example://DxStructuredCandidates_integrated.json",
+        "sha256": "9de99e2380107d97029fb07a21b2c04df2579e28f4e18d6955adf548248fc694"
+      },
+      "roi_source": {
+        "artifact_id": "E-case-001-empty",
+        "producer": "person-c/interest-pattern:0.3.0",
+        "reference_versions": {
+          "dx_candidates": {
+            "source_name": "DxStructuredCandidates_integrated.json",
+            "source_path": "example://DxStructuredCandidates_integrated.json",
+            "sha256": "9de99e2380107d97029fb07a21b2c04df2579e28f4e18d6955adf548248fc694"
+          }
+        }
+      },
+      "visual_attribute_extraction": {
+        "backend": "plip+conch",
+        "device": "cuda",
+        "prompts": {
+          "path": "reference/person_d/template_ref/visual_attribute_prompts.json",
+          "version": "1.2.0",
+          "sha256": "9474dcb890dc2f99c74c817242a048f4de59ec7ab425f76005a041ad8120ffa6"
+        },
+        "PLIP": {
+          "weight_path": "reference/person_d/checkpoint/plip",
+          "revision": "67ade53ddd32195868f422585f72698ef5d15094",
+          "sha256": "98a7f8d2a1f4a8fc8f6dedb3a16ff7efbe02a7ef67c93904c80bca9767c69630",
+          "support_files_sha256": {
+            "config.json": "79595b5c6be8867e3ba42c34b1e6b9a0f957e549c1e7f43b5c6945f4f6f59471",
+            "preprocessor_config.json": "910e70b3956ac9879ebc90b22fb3bc8a75b6a0677814500101a4c072bd7857bd",
+            "special_tokens_map.json": "f8c0d6c39aee3f8431078ef6646567b0aba7f2246e9c54b8b99d55c22b707cbf",
+            "tokenizer.json": "b556ac8c99757ffb677208af34bc8c6721572114111a6e0aaf5fa69ff0b8d842",
+            "tokenizer_config.json": "cbcdcf14cede6b5c3a6841f37961364357d82bef3079beb115e95f27252526a0"
+          }
+        },
+        "CONCH": {
+          "model_name": "conch_ViT-B-16",
+          "checkpoint_path": "reference/person_d/checkpoint/conch/pytorch_model.bin",
+          "revision": "f9ca9f877171a28ade80228fb195ac5d79003357",
+          "sha256": "40a9644b9ba0e83a74576e0a5e5f7313599fa9c9cdaf3c20f8a3e271b0e9ae7c"
+        },
+        "settings": {
+          "image_score_weight": 0.42,
+          "text_score_weight": 0.18,
+          "example_score_weight": 0.4,
+          "use_custom_text_prompt": true,
+          "use_example_prototypes": true,
+          "multi_select_margin": 0.03,
+          "copy_na_labels": true,
+          "enable_prompt_chunking": true,
+          "token_safety_margin": 2,
+          "fallback_words_per_chunk": 35,
+          "decision_thresholds": {
+            "PLIP": 0.2,
+            "CONCH": 0.2
+          }
+        },
+        "example_dir": "reference/person_d/template_ref/Example/ROI_Analysis",
+        "example_tree_sha256": "b4219bea309ffa8190d581df041b18b8a1eacd0bc0d3dfdb32279da9339317de",
+        "vocabulary": {
+          "Cellular_and_Nuclear": {
+            "Cell_Pleomorphism": [
+              "Monomorphic",
+              "Mild",
+              "Moderate",
+              "Severe"
+            ],
+            "Cytological_Atypia": [
+              "Absent",
+              "Low-grade/Mild",
+              "Intermediate-grade/Moderate",
+              "High-grade/Severe"
+            ],
+            "Chromatin": [
+              "Regular",
+              "Vesicular",
+              "Coarsely clumped",
+              "Hyperchromatic",
+              "Salt-and-pepper",
+              "Smudged"
+            ],
+            "Nuclear_Size": [
+              "Uniform",
+              "Enlargement",
+              "Variable"
+            ],
+            "Nuclear_Shape": [
+              "Uniform",
+              "Spindle",
+              "Irregular/Pleomorphic",
+              "Vesicular",
+              "Variable"
+            ],
+            "Prominent_Nucleoli": [
+              "Absent",
+              "Present"
+            ],
+            "Epithelial_Cell_Shape": [
+              "Bilayered",
+              "Cuboidal/Columnar",
+              "Squamous",
+              "Polygonal",
+              "Plasmacytoid",
+              "Spindle"
+            ],
+            "Polarity": [
+              "Maintained",
+              "Partially lost",
+              "Completely lost"
+            ],
+            "Cytoplasmic_Features": [
+              "Amphophilic to Pale Eosinophilic",
+              "Eosinophilic/Granular",
+              "Clear/Glycogenated",
+              "Vacuolated/Foamy/Lipid-rich",
+              "Signet-ring",
+              "Hobnail",
+              "N/A"
+            ],
+            "Mitotic_Activity": [
+              "Inconspicuous",
+              "Present/Brisk",
+              "Atypical figures present",
+              "N/A"
+            ]
+          },
+          "Architecture": {
+            "Pattern": [
+              "N/A",
+              "Absent, No special pattern",
+              "Simple Tubular/Branching Structures",
+              "Comedo",
+              "Solid",
+              "Cribriform",
+              "Papillary",
+              "Trabecular/Cords",
+              "Single file",
+              "fenestrated",
+              "micropapillary",
+              "Tubular/Glandular",
+              "Cystic/Microcystic",
+              "Syncytial",
+              "Nests/Morules"
+            ],
+            "Specific_Sub_Architectures": [
+              "N/A",
+              "Absent, No special pattern",
+              "Rigid bridges",
+              "Arches",
+              "Bulbous",
+              "thin/stretched bridge",
+              "bars",
+              "microrosettes",
+              "One to several layers"
+            ],
+            "Architectural_Atypia": [
+              "Absent",
+              "Mild/Moderate",
+              "Severe"
+            ],
+            "Lumina_Shape": [
+              "Round/Oval",
+              "Slit-like/Compressed",
+              "Irregular/Angulated",
+              "N/A"
+            ],
+            "Tumour_Border": [
+              "Absent, No tumour",
+              "Well-circumscribed/Pushing",
+              "Irregular/Infiltrative",
+              "Pseudoinfiltrative",
+              "N/A"
+            ],
+            "Myoepithelial_Cell_Layer": [
+              "Visibly Intact/Prominent",
+              "Attenuated/Indiscernible",
+              "Visibly Absent",
+              "N/A"
+            ]
+          },
+          "Special_Features": {
+            "Apocrine_Differentiation": [
+              "Absent",
+              "Present"
+            ],
+            "Apical_Snout": [
+              "Absent",
+              "Present"
+            ],
+            "Endoluminal_Secretion": [
+              "Absent",
+              "Physiological",
+              "Present",
+              "Eosinophilic/Proteinaceous",
+              "Mucinous",
+              "Cellular debris",
+              "Mucin pools/Extracellular mucin"
+            ],
+            "Necrosis": [
+              "Absent",
+              "Focal/Punctate",
+              "Comedonecrosis",
+              "Present, Not Otherwise Specified"
+            ],
+            "Calcifications": [
+              "Absent",
+              "Coarse/Popcorn",
+              "Psammomatous",
+              "Fine pleomorphic/Clustered",
+              "microcalcifications",
+              "amorphous",
+              "linear",
+              "branching",
+              "Present, Not Otherwise Specified"
+            ],
+            "Squamous_Sebaceous_Differentiation": [
+              "Absent",
+              "Squamous",
+              "Sebaceous",
+              "Present, Not Otherwise Specified",
+              "N/A"
+            ],
+            "Stromal_Characteristics": [
+              "Fibrofatty/Loose Intralobular",
+              "Desmoplastic/Fibrotic",
+              "Fibroelastotic",
+              "Myxoid/Chondromyxoid",
+              "Oedematous",
+              "N/A"
+            ],
+            "Tumour_Infiltrating_Lymphocytes": [
+              "Absent/Sparse",
+              "Mild/Moderate",
+              "Prominent/Rich",
+              "N/A"
+            ]
+          }
+        },
+        "models_loaded": false
+      }
+    },
+    "case_list": [
+      {
+        "sample_idx": 0,
+        "case_id": "case-001",
+        "hospital": "VGHTC",
+        "patient_info": {},
+        "date": "",
+        "source": {
+          "reports": [
+            {
+              "report_id": "report-001",
+              "table_idx": 0,
+              "source": "VGHTC2024_reports.csv:VGHTC2024_reports.csv:2"
+            }
+          ]
+        },
+        "organ": "Breast",
+        "report_raw_content": "Breast biopsy with invasive carcinoma.",
+        "tissue_blocks": [
+          {
+            "block_id": "A",
+            "stains": [
+              {
+                "stain_id": "case-001-er",
+                "stain_type": "ER",
+                "filename": "case-001-er.svs",
+                "filepath": "/data/case-001-er.svs",
+                "memo": "",
+                "roi_num": 0,
+                "roi_list": []
+              },
+              {
+                "stain_id": "case-001-he",
+                "stain_type": "HE",
+                "filename": "synthetic_slide.tiff",
+                "filepath": "../run/input/person_d/examples/synthetic_slide.tiff",
+                "memo": "",
+                "roi_num": 0,
+                "roi_list": []
+              }
+            ],
+            "memo": ""
+          }
+        ],
+        "memo": ""
+      }
+    ]
+  }
+}

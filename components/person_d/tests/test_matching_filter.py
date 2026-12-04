@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import json
 import unittest
 from pathlib import Path
@@ -27,11 +26,8 @@ SETTINGS = {
         "Low_Possibly_True": -1.0,
         "Must_False": -1.0,
     },
-    "score_threshold": 0.0,
     "min_evaluated_attributes": 1,
-    "unverified_must_true": "skip",
 }
-FORWARD_SETTINGS = {**SETTINGS, "selection_policy": "forward_all_informative"}
 SUPPORTING = {
     "Cellular_and_Nuclear": {
         "Cytological_Atypia": ["High-grade/Severe"],
@@ -76,17 +72,19 @@ def match_query(
     )
 
 
-def without_must_true(criteria: dict) -> dict:
-    """The same criteria with every Must_True option relaxed to High_Possibly_True."""
-
-    relaxed = copy.deepcopy(criteria)
-    for category in relaxed["visualAttrs"].values():
-        for spec in category.values():
-            spec["conditions"] = {
-                option: "High_Possibly_True" if condition == "Must_True" else condition
-                for option, condition in spec["conditions"].items()
+def condition_criteria(**conditions: str) -> dict:
+    return {
+        "version": "1.2.1",
+        "visualAttrs": {
+            "Test": {
+                attribute: {
+                    "options": [f"{attribute}_value"],
+                    "conditions": {f"{attribute}_value": condition},
+                }
+                for attribute, condition in conditions.items()
             }
-    return relaxed
+        },
+    }
 
 
 class MatchingFilterTests(unittest.TestCase):
@@ -118,133 +116,73 @@ class MatchingFilterTests(unittest.TestCase):
         )
         self.assertEqual("ambiguous_label", result["status"])
 
-    def test_supporting_labels_are_selected(self) -> None:
-        result = match_query(
-            SUPPORTING, without_must_true(self.criteria), self.label_map, self.settings
-        )
-        self.assertEqual(("selected", "visual_attributes_match"), (result["status"], result["reason"]))
-        self.assertEqual(1.0, result["score"])
-        self.assertEqual(3, result["evaluated_count"])
-        self.assertIn("Cellular_and_Nuclear.Chromatin", result["matched_attributes"])
-        self.assertEqual([], result["must_true_unverified"])
-        self.assertTrue(result["must_true_passed"])
+    def test_six_condition_allowlist(self) -> None:
+        expected = {
+            "Must_True": True,
+            "Must_False": False,
+            "High_Possibly_True": True,
+            "Low_Possibly_True": True,
+            "Negligible": False,
+            "Not_Mentioned": False,
+        }
+        for condition, should_select in expected.items():
+            with self.subTest(condition=condition):
+                criteria = condition_criteria(Feature=condition)
+                result = match_query(
+                    {"Test": {"Feature": []}},
+                    criteria,
+                    self.label_map,
+                    self.settings,
+                    model_predictions={
+                        "PLIP": {"Test": {"Feature": {"prediction": "Feature_value"}}},
+                        "CONCH": {"Test": {"Feature": {"prediction": None}}},
+                    },
+                )
+                expected_outcome = (
+                    ("selected", "informative_visual_attributes_forwarded")
+                    if should_select
+                    else ("skipped", "insufficient_visual_evidence")
+                )
+                self.assertEqual(expected_outcome, (result["status"], result["reason"]))
+                self.assertEqual(1 if should_select else 0, result["forwarded_count"])
+                self.assertEqual(
+                    ["Test.Feature"] if should_select else [],
+                    result["forwarded_attributes"],
+                )
+                self.assertEqual("PLIP", result["condition_hits"][condition][0]["model"])
 
-    def test_unverified_must_true_is_never_selected(self) -> None:
-        result = match_query(SUPPORTING, self.criteria, self.label_map, self.settings)
-        self.assertEqual(("skipped", "insufficient_visual_evidence"), (result["status"], result["reason"]))
-        self.assertEqual(3, result["evaluated_count"])
-        self.assertFalse(result["must_true_passed"])
-        self.assertEqual(
-            [
-                "Architecture.Myoepithelial_Cell_Layer",
-                "Architecture.Tumour_Border",
-                "Special_Features.Stromal_Characteristics",
-            ],
-            result["must_true_unverified"],
-        )
-
-    def test_unverified_must_true_is_checked_before_the_score(self) -> None:
-        result = match_query(
-            {"Cellular_and_Nuclear": {"Chromatin": ["Hyperchromatic"], "Cell_Pleomorphism": ["Monomorphic"]}},
-            self.criteria,
-            self.label_map,
-            MatchingSettings.from_config({**SETTINGS, "score_threshold": 0.5}),
-        )
-        self.assertEqual(("skipped", "insufficient_visual_evidence"), (result["status"], result["reason"]))
-        self.assertTrue(result["must_true_unverified"])
-
-    def test_must_false_option_rejects(self) -> None:
-        result = match_query(
-            {
-                "Cellular_and_Nuclear": {
-                    "Chromatin": ["Regular"],
-                    "Cell_Pleomorphism": ["Moderate"],
-                }
-            },
-            self.criteria,
-            self.label_map,
-            self.settings,
-        )
-        self.assertEqual(("rejected", "must_condition_failed"), (result["status"], result["reason"]))
-        self.assertFalse(result["must_false_passed"])
-        self.assertEqual(["Cellular_and_Nuclear.Chromatin"], result["failed_attributes"])
-
-    def test_evaluated_must_true_attribute_must_hit_a_must_true_option(self) -> None:
-        criteria = copy.deepcopy(self.criteria)
-        border = criteria["visualAttrs"]["Architecture"]["Tumour_Border"]
-        other = next(
-            option for option, condition in border["conditions"].items()
-            if condition not in {"Must_True", "Must_False", "Negligible", "Not_Mentioned"}
+    def test_non_passing_hit_does_not_veto_passing_hit(self) -> None:
+        criteria = condition_criteria(
+            Positive="Low_Possibly_True",
+            Negative="Must_False",
         )
         result = match_query(
-            {"Architecture": {"Tumour_Border": [other]}},
+            {"Test": {"Positive": [], "Negative": []}},
             criteria,
             self.label_map,
             self.settings,
-        )
-        self.assertEqual("rejected", result["status"])
-        self.assertFalse(result["must_true_passed"])
-
-    def test_unverified_must_true_policy(self) -> None:
-        extracted = {"Cellular_and_Nuclear": {"Chromatin": ["Hyperchromatic"]}}
-        strict = MatchingSettings.from_config({**SETTINGS, "unverified_must_true": "reject"})
-        result = match_query(extracted, self.criteria, self.label_map, strict)
-        self.assertEqual(("rejected", "must_condition_failed"), (result["status"], result["reason"]))
-        self.assertIn("Architecture.Tumour_Border", result["failed_attributes"])
-
-    def test_unreachable_must_false_option_is_never_selected(self) -> None:
-        criteria = without_must_true(self.criteria)
-        vocabulary = full_vocabulary(criteria)
-        chromatin = criteria["visualAttrs"]["Cellular_and_Nuclear"]["Chromatin"]
-        forbidden = next(o for o, c in chromatin["conditions"].items() if c == "Must_False")
-        vocabulary["Cellular_and_Nuclear"]["Chromatin"].remove(forbidden)
-
-        result = match_query(SUPPORTING, criteria, self.label_map, self.settings, vocabulary)
-        self.assertEqual(("skipped", "insufficient_visual_evidence"), (result["status"], result["reason"]))
-        self.assertFalse(result["must_false_passed"])
-        self.assertEqual(["Cellular_and_Nuclear.Chromatin"], result["must_unverifiable"])
-        self.assertEqual(
-            {"Must_False": [forbidden]},
-            result["attributes"]["Cellular_and_Nuclear.Chromatin"]["unreachable_must"],
-        )
-
-        strict = MatchingSettings.from_config({**SETTINGS, "unverified_must_true": "reject"})
-        result = match_query(SUPPORTING, criteria, self.label_map, strict, vocabulary)
-        self.assertEqual(("rejected", "must_condition_failed"), (result["status"], result["reason"]))
-
-    def test_unreachable_must_true_option_makes_a_miss_unverified_not_failed(self) -> None:
-        border = self.criteria["visualAttrs"]["Architecture"]["Tumour_Border"]
-        required = next(o for o, c in border["conditions"].items() if c == "Must_True")
-        other = next(
-            o for o, c in border["conditions"].items()
-            if c not in {"Must_True", "Must_False", "Negligible", "Not_Mentioned"}
-        )
-        extracted = {"Architecture": {"Tumour_Border": [other]}}
-        result = match_query(extracted, self.criteria, self.label_map, self.settings)
-        self.assertEqual(("rejected", "must_condition_failed"), (result["status"], result["reason"]))
-
-        vocabulary = full_vocabulary(self.criteria)
-        vocabulary["Architecture"]["Tumour_Border"].remove(required)
-        result = match_query(extracted, self.criteria, self.label_map, self.settings, vocabulary)
-        self.assertEqual(("skipped", "insufficient_visual_evidence"), (result["status"], result["reason"]))
-        self.assertFalse(result["must_true_passed"])
-        self.assertIn("Architecture.Tumour_Border", result["must_unverifiable"])
-
-    def test_score_below_threshold_rejects(self) -> None:
-        settings = MatchingSettings.from_config({**SETTINGS, "score_threshold": 0.5})
-        result = match_query(
-            {
-                "Cellular_and_Nuclear": {
-                    "Chromatin": ["Hyperchromatic"],
-                    "Cell_Pleomorphism": ["Monomorphic"],
+            model_predictions={
+                "PLIP": {
+                    "Test": {
+                        "Positive": {"prediction": "Positive_value"},
+                        "Negative": {"prediction": "Negative_value"},
+                    }
                 }
             },
-            without_must_true(self.criteria),
-            self.label_map,
-            settings,
         )
-        self.assertEqual(0.0, result["score"])
-        self.assertEqual(("rejected", "score_below_threshold"), (result["status"], result["reason"]))
+        self.assertEqual("selected", result["status"])
+        self.assertEqual(["Test.Positive"], result["forwarded_attributes"])
+        self.assertTrue(result["condition_hits"]["Must_False"])
+
+    def test_unverified_must_and_signed_score_are_audit_only(self) -> None:
+        result = match_query(SUPPORTING, self.criteria, self.label_map, self.settings)
+        self.assertEqual(
+            ("selected", "informative_visual_attributes_forwarded"),
+            (result["status"], result["reason"]),
+        )
+        self.assertEqual(3, result["forwarded_count"])
+        self.assertFalse(result["must_true_passed"])
+        self.assertTrue(result["must_true_unverified"])
 
     def test_model_disagreement_is_insufficient_evidence(self) -> None:
         result = match_query(
@@ -259,84 +197,34 @@ class MatchingFilterTests(unittest.TestCase):
             result["attributes"]["Cellular_and_Nuclear.Chromatin"]["status"],
         )
 
-    def test_forward_policy_selects_all_four_informative_conditions(self) -> None:
-        settings = MatchingSettings.from_config(FORWARD_SETTINGS)
-        for wanted_condition in matching_filter.FORWARDED_CONDITIONS:
-            with self.subTest(condition=wanted_condition):
-                found = next(
-                    (category, attribute, option)
-                    for category, attributes in self.criteria["visualAttrs"].items()
-                    for attribute, spec in attributes.items()
-                    for option, condition in spec["conditions"].items()
-                    if condition == wanted_condition
-                )
-                category, attribute, option = found
-                key = f"{category}.{attribute}"
-                result = match_query(
-                    {category: {attribute: []}},
-                    self.criteria,
-                    self.label_map,
-                    settings,
-                    model_predictions={
-                        "PLIP": {category: {attribute: {"prediction": option}}},
-                        "CONCH": {category: {attribute: {"prediction": None}}},
-                    },
-                )
-                self.assertEqual(
-                    ("selected", "informative_visual_attributes_forwarded"),
-                    (result["status"], result["reason"]),
-                )
-                self.assertEqual([key], result["forwarded_attributes"])
-                self.assertEqual(0, result["consensus_evaluated_count"])
-                self.assertEqual("PLIP", result["condition_hits"][wanted_condition][0]["model"])
-
-    def test_forward_policy_uses_one_model_when_models_disagree(self) -> None:
-        category, attribute, informative, uninformative = next(
-            (category, attribute, informative, uninformative)
-            for category, attributes in self.criteria["visualAttrs"].items()
-            for attribute, spec in attributes.items()
-            for informative, condition in spec["conditions"].items()
-            if condition in matching_filter.INFORMATIVE_CONDITIONS
-            for uninformative, other_condition in spec["conditions"].items()
-            if other_condition in {"Negligible", "Not_Mentioned"}
-        )
+    def test_one_model_can_forward_when_models_disagree(self) -> None:
+        criteria = {
+            "version": "1.2.1",
+            "visualAttrs": {
+                "Test": {
+                    "Feature": {
+                        "options": ["positive", "negative"],
+                        "conditions": {
+                            "positive": "High_Possibly_True",
+                            "negative": "Must_False",
+                        },
+                    }
+                }
+            },
+        }
         result = match_query(
-            {category: {attribute: []}},
-            self.criteria,
+            {"Test": {"Feature": []}},
+            criteria,
             self.label_map,
-            MatchingSettings.from_config(FORWARD_SETTINGS),
+            self.settings,
             model_predictions={
-                "PLIP": {category: {attribute: {"prediction": informative}}},
-                "CONCH": {category: {attribute: {"prediction": uninformative}}},
+                "PLIP": {"Test": {"Feature": {"prediction": "positive"}}},
+                "CONCH": {"Test": {"Feature": {"prediction": "negative"}}},
             },
         )
         self.assertEqual("selected", result["status"])
-        self.assertEqual("evaluated", result["model_attributes"]["PLIP"][f"{category}.{attribute}"]["status"])
-        self.assertEqual("uninformative", result["model_attributes"]["CONCH"][f"{category}.{attribute}"]["status"])
-
-    def test_forward_policy_skips_when_both_models_are_uninformative(self) -> None:
-        category, attribute, option = next(
-            (category, attribute, option)
-            for category, attributes in self.criteria["visualAttrs"].items()
-            for attribute, spec in attributes.items()
-            for option, condition in spec["conditions"].items()
-            if condition in {"Negligible", "Not_Mentioned"}
-        )
-        result = match_query(
-            {category: {attribute: [option]}},
-            self.criteria,
-            self.label_map,
-            MatchingSettings.from_config(FORWARD_SETTINGS),
-            model_predictions={
-                model: {category: {attribute: {"prediction": option}}}
-                for model in ("PLIP", "CONCH")
-            },
-        )
-        self.assertEqual(
-            ("skipped", "insufficient_visual_evidence"),
-            (result["status"], result["reason"]),
-        )
-        self.assertEqual([], result["forwarded_attributes"])
+        self.assertEqual(["Test.Feature"], result["forwarded_attributes"])
+        self.assertTrue(result["condition_hits"]["Must_False"])
 
     def test_criteria_version_must_match_label_map(self) -> None:
         criteria = {**self.criteria, "version": "9.9.9"}
@@ -345,12 +233,11 @@ class MatchingFilterTests(unittest.TestCase):
 
     def test_invalid_settings_fail(self) -> None:
         for broken in (
-            {**SETTINGS, "score_threshold": 1.5},
-            {**SETTINGS, "unverified_must_true": "maybe"},
-            {**SETTINGS, "unverified_must_true": "ignore"},
             {**SETTINGS, "min_evaluated_attributes": 0},
             {**SETTINGS, "condition_weights": {"Must_True": 2.0}},
             {**SETTINGS, "selection_policy": "unknown"},
+            {**SETTINGS, "score_threshold": 0.0},
+            {**SETTINGS, "unverified_must_true": "skip"},
         ):
             with self.assertRaises(ValueError):
                 MatchingSettings.from_config(broken)

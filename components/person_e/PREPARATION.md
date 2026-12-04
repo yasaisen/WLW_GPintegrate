@@ -68,7 +68,7 @@ Canonical schemas：
   "schema_version": "2.0",
   "artifact_id": "H-case-001",
   "case_id": "case-001",
-  "producer": "person-d/visual-filter:<version>",
+  "producer": "person-d/visual-attributes:<version>",
   "payload": {
     "data_mode": "inference",
     "DxItem_list": ["Histologic_Type"],
@@ -98,7 +98,7 @@ Canonical schemas：
                         "status": "selected",
                         "selected": true,
                         "reason": "visual_attributes_match",
-                        "producer": "person-d/visual-filter:<version>",
+                        "producer": "person-d/visual-attributes:<version>",
                         "dx_pair_id": "case-001-dx-001",
                         "query_id": "query-001"
                       }

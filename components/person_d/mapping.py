@@ -15,11 +15,9 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping
-
-from components.person_d.matching_filter import LabelMap
-
 
 ACCEPTANCE_PATH = Path(__file__).resolve().parent / "mapping_acceptance.json"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +25,47 @@ PROMPT_ASSET_PATH = PROJECT_ROOT.parent / "reference/person_d/template_ref/visua
 LABEL_MAP_PATH = PROJECT_ROOT.parent / "reference/person_d/template_ref/criteria_label_map.json"
 RULES = ("attribute_alias", "global_alias", "exact", "case_insensitive", "unmapped")
 MUST_CONDITIONS = ("Must_True", "Must_False")
+
+
+@dataclass(frozen=True)
+class LabelMap:
+    """Extraction-label to criteria-option aliases for one criteria version."""
+
+    criteria_version: str
+    global_aliases: dict[str, list[str]]
+    attribute_aliases: dict[str, dict[str, list[str]]]
+
+    @classmethod
+    def from_document(cls, document: Mapping[str, Any]) -> "LabelMap":
+        return cls(
+            criteria_version=str(document["criteria_version"]),
+            global_aliases={
+                str(label): list(options)
+                for label, options in document["global_aliases"].items()
+            },
+            attribute_aliases={
+                str(key): {
+                    str(label): list(options)
+                    for label, options in table.items()
+                }
+                for key, table in document["attribute_aliases"].items()
+            },
+        )
+
+    def resolve(
+        self, attribute_key: str, label: str, options: list[str]
+    ) -> list[str]:
+        """Return matching options: attribute alias, global alias, exact, then case-insensitive."""
+
+        for table in (
+            self.attribute_aliases.get(attribute_key, {}),
+            self.global_aliases,
+        ):
+            if label in table:
+                return [option for option in table[label] if option in options]
+        if label in options:
+            return [label]
+        return [option for option in options if option.lower() == label.lower()]
 
 
 def map_label(label_map: LabelMap, attribute_key: str, label: str, options: List[str]) -> tuple[List[str], str]:
@@ -269,11 +308,10 @@ def render_markdown(acceptance: Mapping[str, Any]) -> str:
         "   the same condition in the query's criteria; when their conditions differ the label is ambiguous",
         "   and dropped (`ambiguous_label`).",
         "4. An **unreachable** criteria option is one no vocabulary label reaches, so it cannot itself",
-        "   produce a condition hit. Under the production `forward_all_informative` policy it does not",
-        "   block other observed evidence: PLIP or CONCH hitting any reachable `Must_True`, `Must_False`,",
-        "   `High_Possibly_True`, or `Low_Possibly_True` option forwards the ROI. Under the retained",
-        "   `strict_match` compatibility policy, unreachable Must options remain unverified and block",
-        "   selection according to `unverified_must_true`.",
+        "   produce a condition hit. It remains auditable but does not block another observed passing",
+        "   condition. PLIP or CONCH hitting any reachable `Must_True`, `High_Possibly_True`, or",
+        "   `Low_Possibly_True` option forwards the ROI; `Must_False`, `Negligible`, and `Not_Mentioned`",
+        "   do not forward and do not veto a separate passing hit.",
         "",
         "## Unreachable criteria options by category",
         "",

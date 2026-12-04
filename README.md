@@ -66,7 +66,7 @@ python pipeline/run_pipeline.py \
 ```
 
 Profile 無參數時預設為 `production`，但 dataset prefix 必須明確提供。Runner 會使用 Docker、唯讀掛載 `/reference`、可寫掛載 `/run`，
-逐案執行六個 stage。成功後可在以下位置查看結果：
+逐案執行七個 stage。成功後可在以下位置查看結果：
 
 ```text
 run/output/pipeline/
@@ -78,6 +78,7 @@ run/output/pipeline/
         ├── E_rois.json
         ├── F_chunks.json
         ├── G_queries.json
+        ├── J_attributes.json
         ├── H_matches.json
         └── I_selected_rois.json
 ```
@@ -176,11 +177,11 @@ E-only runner 只接受由 `--pass-to-hpc-clee` 明確產生的 handoff，會以
 整體流程同時處理「文字證據」與「影像證據」，最後在 H、I 階段匯合：
 
 ```text
-CaseList ─> Person A／報告解析 ─> [D] ─> Person B／文獻檢索 ─> [F] ─> Person A／視覺條件 ─> [G] ─┐
-                                                                                                  ├─> Person D／Matching ─> [H] ─┐
-CaseList ─> Person C／WSI ROI 提案 ─────────────────────────────────────────────────────> [E] ─┘                                │
-                                                                                                                                    ├─> Person E／CLEE ─> [I]
-[D] ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+CaseList ─> Person A／報告解析 ─> [D] ─> Person B／文獻檢索 ─> [F] ─> Person A／視覺條件 ─> [G] ─────────────┐
+                                                                                                            ├─> Person D／Matching ─> [H] ─┐
+CaseList ─> Person C／WSI ROI 提案 ─> [E] ─> Person D／Visual Attribute Extraction ─> [J] ──────────────────┘                                │
+                                                                                                                                              ├─> Person E／CLEE ─> [I]
+[D] ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 更精確地說：
@@ -189,10 +190,11 @@ CaseList ─> Person C／WSI ROI 提案 ─────────────�
 2. Person B 依 D 從正式文獻庫檢索相關段落，產生 F。
 3. Person A 結合 D 與 F，以 learnable soft prompt 產生視覺屬性條件 G。
 4. Person C 獨立讀取 WSI，以 CONCH 特徵與 vMF 分群提出候選 ROI，產生 E。
-5. Person D 對 E 的 ROI 執行 PLIP + CONCH 視覺屬性抽取，並依 G 做 matching，產生 H。
-6. Person E 結合 D 與 H，以 CLEE 決定最後的證據 ROI，產生 I。
+5. Person D 對 E 的每個 ROI 執行 PLIP + CONCH 視覺屬性抽取，落盤成 J。
+6. Person D 的獨立 matching 程式只讀 J 與 G，依固定六分類規則產生 H。
+7. Person E 結合 D 與 H，以 CLEE 決定最後的證據 ROI，產生 I。
 
-`pipeline/run_pipeline.py` 會把多案例輸入拆成單案 artifact；每個 D–I 檔案只包含一個 `case_id`，
+`pipeline/run_pipeline.py` 會把多案例輸入拆成單案 artifact；每個 D–J 檔案只包含一個 `case_id`，
 避免不同病人的資料在元件邊界混合。`integration/compose.yaml` 則保留單案例的靜態容器拓撲，適合檢查
 部署設定與服務間掛載。
 
@@ -249,15 +251,15 @@ accumulator 無法同時放入 GPU 時，使用數學等價的 `two_pass_gpu`，
 
 ### Person D：視覺屬性抽取與 Matching
 
-版本：`0.2.0`
+版本：`0.4.0`
 
-Person D 的 `components.person_d.visual_filter` 讀取 E 與 G，使用正式 PLIP、CONCH、視覺 prompt 與
-few-shot prototypes 對每個 ROI 產生視覺屬性分數，再依 G 的 Must／Possibly condition 執行 matching，
-輸出 `H.MatchedROIs`。
+Person D 的 `visual_attribute_extraction` 只讀 E，使用正式 PLIP、CONCH、視覺 prompt 與 few-shot
+prototypes 對每個 ROI 產生完整視覺屬性分數，輸出並保存 `J.VisualAttributes`。獨立的
+`matching_filter` 不讀影像或載入模型，只讀 J 與 G，輸出 `H.MatchedROIs`。
 
 production 固定使用 `components/person_d/configs/native.json`，且 `matching.enable=true`。
 `native.example.json` 的 matching-disabled passthrough 只供受控 fixture 使用，不會被無參數 production
-runner 選中。H 的 `reference_versions` 會記錄模型是否載入、資產 hash、matching policy 與 few-shot
+runner 選中。J/H 的 `reference_versions` 會記錄模型是否載入、資產 hash、matching policy 與 few-shot
 layout，便於區分「模型已執行但沒有 ROI 通過」和「matching 根本沒有開啟」。
 
 詳細 mapping 規則請見 [Person D README](components/person_d/README.md)。
@@ -435,16 +437,16 @@ docker compose -f integration/compose.yaml config --quiet
 一次 production run 完成後，建議至少確認：
 
 1. `run_manifest.json` 的 `profile` 是 `production`、`executor` 是 `docker`。
-2. `completed_cases` 數量與輸入案例相同，每案有六筆 execution records。
-3. D–I 的 `producer`、`case_id` 與 `reference_versions` 符合預期。
+2. `completed_cases` 數量與輸入案例相同，每案有七筆 execution records。
+3. D–J 的 `producer`、`case_id` 與 `reference_versions` 符合預期。
 4. G 的 backend 是 `learnable_soft_prompt` 且 `device_map_strategy=single_device`。
-5. H 的 `models_loaded=true` 且 `visual_matching_filter.enabled=true`。
+5. J 的 `models_loaded=true` 且 H 的 `visual_matching_filter.enabled=true`。
 6. I 的 `execution_statuses`、evaluated／selected／skipped 計數與 ROI `selection_history` 一致。
 
 ## 結果判讀與限制
 
 - Pipeline exit code 0 表示所有元件與 artifact 都成功完成，不表示每個案例一定有 ROI 通過 D 或 E。
-- Person D 可能在模型已實際執行後，因 `insufficient_visual_evidence`、Must condition 或 threshold 而選出
+- Person D 可能在模型已實際執行後，因沒有命中通過 condition 或未達 `min_evaluated_attributes` 而選出
   0 個 ROI；這和 matching-disabled passthrough 是不同狀態。
 - Person E 若收到 0 個 eligible ROI，會合法地回報 `skipped_no_eligible_rois`，不會為了產生非空結果而
   繞過上游門檻。

@@ -144,6 +144,194 @@
         }
       }
     },
+    "visualAttributeValues": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      }
+    },
+    "visualAttributeDecision": {
+      "type": "object",
+      "required": [
+        "best_scored_option", "best_scored_similarity", "threshold", "comparison",
+        "fallback_used", "fallback_label"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "best_scored_option": {"type": "string", "minLength": 1},
+        "best_scored_similarity": {"type": "number"},
+        "threshold": {"type": "number", "minimum": -1, "maximum": 1},
+        "comparison": {"const": ">="},
+        "fallback_used": {"type": "boolean"},
+        "fallback_label": {"type": ["string", "null"]}
+      }
+    },
+    "visualAttributePrediction": {
+      "type": "object",
+      "required": ["prediction", "decision", "scores"],
+      "additionalProperties": false,
+      "properties": {
+        "prediction": {
+          "type": ["string", "array", "null"],
+          "items": {"type": "string"}
+        },
+        "decision": {"$ref": "#/$defs/visualAttributeDecision"},
+        "scores": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"type": "number"}
+        }
+      }
+    },
+    "visualAttributeModel": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": {"$ref": "#/$defs/visualAttributePrediction"}
+      }
+    },
+    "visualAttributeModels": {
+      "type": "object",
+      "required": ["PLIP", "CONCH"],
+      "additionalProperties": false,
+      "properties": {
+        "PLIP": {"$ref": "#/$defs/visualAttributeModel"},
+        "CONCH": {"$ref": "#/$defs/visualAttributeModel"}
+      }
+    },
+    "visualAttributeExtractionInfo": {
+      "type": "object",
+      "required": ["status", "backend", "producer"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"type": "string", "enum": ["extracted", "skipped"]},
+        "backend": {"type": "string", "minLength": 1},
+        "producer": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "implemented": {"type": "boolean"},
+        "models": {"$ref": "#/$defs/visualAttributeModels"}
+      }
+    },
+    "visualAttributeVocabulary": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string"}
+        }
+      }
+    },
+    "visualAttributeExtractionReference": {
+      "type": "object",
+      "required": ["backend", "models_loaded"],
+      "properties": {
+        "backend": {"type": "string", "minLength": 1},
+        "implemented": {"type": "boolean"},
+        "models_loaded": {"type": "boolean"},
+        "vocabulary": {"$ref": "#/$defs/visualAttributeVocabulary"}
+      },
+      "additionalProperties": true
+    },
+    "visualAttributeReferenceVersions": {
+      "type": "object",
+      "required": ["roi_source", "visual_attribute_extraction"],
+      "properties": {
+        "roi_source": {"type": "object"},
+        "visual_attribute_extraction": {
+          "$ref": "#/$defs/visualAttributeExtractionReference"
+        }
+      },
+      "additionalProperties": true
+    },
+    "attributeRoi": {
+      "type": "object",
+      "required": [
+        "roi_id", "global_idx", "local_idx", "level0_info", "main_info", "DxPair",
+        "visualAttrs", "visualAttrs_info", "selection_history"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "roi_id": {"type": "string", "minLength": 1},
+        "global_idx": {"type": "integer", "minimum": 0},
+        "local_idx": {"type": ["integer", "null"], "minimum": 0},
+        "level0_info": {"$ref": "#/$defs/roiInfo"},
+        "main_info": {"$ref": "#/$defs/roiInfo"},
+        "DxPair": {"type": ["object", "null"]},
+        "visualAttrs": {"$ref": "#/$defs/visualAttributeValues"},
+        "visualAttrs_info": {"$ref": "#/$defs/visualAttributeExtractionInfo"},
+        "pseudo_DxPair": {"$ref": "#/$defs/pseudoDxPair"},
+        "selection_history": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/selectionEvent"}
+        }
+      }
+    },
+    "attributeStain": {
+      "type": "object",
+      "required": [
+        "stain_id", "stain_type", "filename", "filepath", "memo", "roi_num", "roi_list"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "stain_id": {"type": "string", "minLength": 1},
+        "stain_type": {"type": "string", "minLength": 1},
+        "filename": {"type": "string", "minLength": 1},
+        "filepath": {"type": "string", "minLength": 1},
+        "filepath_pseMsk": {"type": "string", "minLength": 1},
+        "memo": {"type": "string"},
+        "roi_num": {"type": "integer", "minimum": 0},
+        "roi_list": {"type": "array", "items": {"$ref": "#/$defs/attributeRoi"}}
+      }
+    },
+    "attributeBlock": {
+      "type": "object",
+      "required": ["block_id", "stains", "memo"],
+      "additionalProperties": false,
+      "properties": {
+        "block_id": {"type": "string"},
+        "stains": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/attributeStain"}
+        },
+        "memo": {"type": "string"}
+      }
+    },
+    "attributeCase": {
+      "type": "object",
+      "required": [
+        "sample_idx", "case_id", "hospital", "patient_info", "date", "source", "organ",
+        "report_raw_content", "tissue_blocks", "memo"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sample_idx": {"type": "integer", "minimum": 0},
+        "case_id": {"type": "string", "minLength": 1},
+        "hospital": {"type": "string", "minLength": 1},
+        "patient_info": {"type": "object"},
+        "date": {"type": "string"},
+        "source": {"type": "object"},
+        "organ": {"type": "string", "minLength": 1},
+        "report_raw_content": {"type": "string"},
+        "tissue_blocks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/attributeBlock"}
+        },
+        "memo": {"type": "string"}
+      }
+    },
     "stain": {
       "type": "object",
       "required": [
@@ -367,6 +555,22 @@
           "minItems": 1,
           "maxItems": 1,
           "items": {"$ref": "#/$defs/roiCase"}
+        }
+      }
+    },
+    "attributePayload": {
+      "type": "object",
+      "required": ["data_mode", "DxItem_list", "reference_versions", "case_list"],
+      "additionalProperties": false,
+      "properties": {
+        "data_mode": {"type": "string", "enum": ["inference", "ground_truth", "evaluation"]},
+        "DxItem_list": {"$ref": "#/$defs/stringList"},
+        "reference_versions": {"$ref": "#/$defs/visualAttributeReferenceVersions"},
+        "case_list": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {"$ref": "#/$defs/attributeCase"}
         }
       }
     }

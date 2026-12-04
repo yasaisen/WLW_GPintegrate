@@ -1,5 +1,5 @@
 {
-  "component_version": "person-d/visual-filter:0.4.0",
+  "component_version": "person-d/visual-attributes:0.4.0",
   "mode": "native",
   "device": "cuda",
   "extraction": {
@@ -41,7 +41,6 @@
     "fallback_words_per_chunk": 35
   },
   "matching": {
-    "selection_policy": "forward_all_informative",
     "label_map_path": "../reference/person_d/template_ref/criteria_label_map.json",
     "label_map_sha256": "e1f59e667358fbca6f6bfe70cbfc140cd6c0a4ed8f6661920b5562a042f46e38",
     "condition_weights": {
@@ -50,8 +49,6 @@
       "Low_Possibly_True": -1.0,
       "Must_False": -1.0
     },
-    "score_threshold": 0.0,
-    "min_evaluated_attributes": 1,
-    "unverified_must_true": "skip"
+    "min_evaluated_attributes": 1
   }
 }

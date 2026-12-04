@@ -12,10 +12,14 @@ from pathlib import Path
 
 from PIL import Image
 
-from components.person_d.visual_filter import build_example_artifact, build_native_artifact
+from components.person_d.matching_filter import build_artifact as build_matching_artifact
+from components.person_d.visual_attribute_extraction import (
+    build_example_artifact as build_example_attributes,
+    build_native_artifact as build_native_attributes,
+)
 from contracts.metadata import iter_rois
 from contracts.paths import PROJECT_ROOT, REFERENCE_ROOT, RUN_ROOT
-from contracts.runtime import validate_artifact
+from contracts.runtime import ContractError, validate_artifact
 
 
 COMPONENT = Path(__file__).resolve().parents[1]
@@ -75,29 +79,45 @@ class _FakeExtractor:
     def __init__(self, labels_by_roi: dict[str, dict]):
         self.labels_by_roi = labels_by_roi
         self.calls: list[str] = []
+        self.vocabulary: dict[str, dict[str, list[str]]] = {}
 
     def extract(self, image: Image.Image) -> dict:
         roi_id = image.info["roi_id"]
         self.calls.append(roi_id)
-        consistent = self.labels_by_roi[roi_id]
+        consistent = self.labels_by_roi.get(roi_id, {})
+
+        def prediction_for(
+            category: str, attribute: str, options: list[str]
+        ) -> str:
+            labels = consistent.get(category, {}).get(attribute, [])
+            if labels:
+                return labels[0]
+            if "Unable to confirm" in options:
+                return "Unable to confirm"
+            return options[0]
+
         models = {
             name: {
                 category: {
                     attribute: {
-                        "prediction": labels[0] if labels else "N/A",
+                        "prediction": prediction_for(
+                            category, attribute, options
+                        ),
                         "decision": {
-                            "best_scored_option": "N/A",
+                            "best_scored_option": prediction_for(
+                                category, attribute, options
+                            ),
                             "best_scored_similarity": 0.1,
                             "threshold": 0.0,
                             "comparison": ">=",
                             "fallback_used": False,
                             "fallback_label": None,
                         },
-                        "scores": {"N/A": 0.1},
+                        "scores": {option: 0.1 for option in options},
                     }
-                    for attribute, labels in attributes.items()
+                    for attribute, options in attributes.items()
                 }
-                for category, attributes in consistent.items()
+                for category, attributes in self.vocabulary.items()
             }
             for name in ("PLIP", "CONCH")
         }
@@ -129,10 +149,12 @@ class NativeVisualFilterTests(unittest.TestCase):
         self.config = json.loads(
             (COMPONENT / "configs/native.example.json").read_text(encoding="utf-8")
         )
+        self.example_config = json.loads(
+            (COMPONENT / "configs/example.json").read_text(encoding="utf-8")
+        )
         # Most tests below exercise the matching rules themselves.  Keep those
         # tests independent from the deploy-time switch in native.example.json.
         self.config["matching"]["enable"] = True
-        self.config["matching"]["selection_policy"] = "strict_match"
         self.config["matching"]["label_map_path"] = str(label_map)
         self.config["matching"]["label_map_sha256"] = hashlib.sha256(label_map.read_bytes()).hexdigest()
         self.e = _load("E_rois.valid.json")
@@ -140,21 +162,37 @@ class NativeVisualFilterTests(unittest.TestCase):
 
     def _build(self, extractor: _FakeExtractor, e=None, g=None, reader=None, vocabulary=None):
         loads: list[int] = []
+        active_vocabulary = vocabulary or _full_vocabulary(self.g)
+        extractor.vocabulary = active_vocabulary
 
         def factory() -> _FakeExtractor:
             loads.append(1)
             return extractor
 
-        artifact = build_native_artifact(
+        j_artifact = build_native_attributes(
             e or self.e,
-            g or self.g,
             self.config,
             extractor_factory=factory,
             image_reader=reader or _FakeReader(),
             extraction_info={"backend": "plip+conch"},
-            vocabulary=vocabulary or _full_vocabulary(self.g),
+            vocabulary=active_vocabulary,
+        )
+        validate_artifact(j_artifact, "J.VisualAttributes")
+        self.latest_j = j_artifact
+        artifact = build_matching_artifact(
+            j_artifact,
+            g or self.g,
+            self.config,
         )
         return artifact, loads
+
+    def _build_example(self, *, e=None, g=None):
+        j_artifact = build_example_attributes(e or self.e, self.example_config)
+        return build_matching_artifact(
+            j_artifact,
+            g or self.g,
+            self.example_config,
+        )
 
     def test_all_rois_are_kept_and_reference_rois_are_matched(self) -> None:
         extractor = _FakeExtractor(
@@ -171,9 +209,24 @@ class NativeVisualFilterTests(unittest.TestCase):
             [roi["roi_id"] for _, roi in iter_rois(self.e["payload"])],
             [roi["roi_id"] for _, roi in iter_rois(artifact["payload"])],
         )
+        for _, roi in iter_rois(self.latest_j["payload"]):
+            self.assertFalse(
+                any(
+                    event["stage"] == STAGE
+                    for event in roi["selection_history"]
+                )
+            )
+            self.assertNotIn("matching", roi["visualAttrs_info"])
+            self.assertEqual(
+                {"PLIP", "CONCH"},
+                set(roi["visualAttrs_info"]["models"]),
+            )
         self.assertEqual(1, len(loads))
         self.assertEqual(
-            [("case-001-he", "case-001-case-001-he-roi-001"), ("case-001-he", "case-001-case-001-he-roi-002")],
+            [
+                (stain["stain_id"], roi["roi_id"])
+                for stain, roi in iter_rois(self.e["payload"])
+            ],
             reader.reads,
         )
 
@@ -189,16 +242,23 @@ class NativeVisualFilterTests(unittest.TestCase):
             event = decisions[(f"case-001-case-001-{roi}", f"case-001-dx-{dx}", f"case-001-query-{query}")]
             return event["status"], event["reason"]
 
-        # Synthetic query-001 carries Must_True options on attributes not extracted here.
-        self.assertEqual(("skipped", "insufficient_visual_evidence"), outcome("he-roi-001", "001", "001"))
-        self.assertFalse(
+        self.assertEqual(
+            ("selected", "informative_visual_attributes_forwarded"),
+            outcome("he-roi-001", "001", "001"),
+        )
+        self.assertTrue(
             decisions[("case-001-case-001-he-roi-001", "case-001-dx-001", "case-001-query-001")]["selected"]
         )
-        self.assertEqual(("rejected", "must_condition_failed"), outcome("he-roi-002", "002", "002"))
         self.assertEqual(("skipped", "query_unmapped"), outcome("he-roi-002", "002", "003"))
         for roi in ("he-roi-001", "he-roi-002"):
-            self.assertEqual(("selected", "visual_attributes_match"), outcome(roi, "001", "004"))
-            self.assertEqual(("rejected", "score_below_threshold"), outcome(roi, "001", "005"))
+            self.assertEqual(
+                ("selected", "informative_visual_attributes_forwarded"),
+                outcome(roi, "001", "004"),
+            )
+            self.assertEqual(
+                ("selected", "informative_visual_attributes_forwarded"),
+                outcome(roi, "001", "005"),
+            )
         self.assertEqual(("skipped", "stain_not_in_reference_wsi"), outcome("er-roi-001", "001", "001"))
         # Every pair in the example has queries, so every event is query-level.
         self.assertTrue(
@@ -211,6 +271,15 @@ class NativeVisualFilterTests(unittest.TestCase):
             "1.2.1",
             payload["reference_versions"]["visual_matching_filter"]["label_map"]["criteria_version"],
         )
+        matching_reference = payload["reference_versions"]["visual_matching_filter"]
+        self.assertEqual(
+            ["Must_True", "High_Possibly_True", "Low_Possibly_True"],
+            matching_reference["forwarded_conditions"],
+        )
+        self.assertEqual(
+            ["Must_False", "Negligible", "Not_Mentioned"],
+            matching_reference["non_forwarded_conditions"],
+        )
         he_roi = next(
             roi
             for stain, roi in iter_rois(payload)
@@ -218,7 +287,7 @@ class NativeVisualFilterTests(unittest.TestCase):
         )
         self.assertEqual(
             {
-                "best_scored_option": "N/A",
+                "best_scored_option": "High-grade/Severe",
                 "best_scored_similarity": 0.1,
                 "threshold": 0.0,
                 "comparison": ">=",
@@ -259,22 +328,27 @@ class NativeVisualFilterTests(unittest.TestCase):
             self.assertEqual(3, len(query_events))
             self.assertTrue(all("query_id" in event for event in query_events))
 
-    def test_unmapped_query_is_skipped_without_loading_models(self) -> None:
+    def test_unmapped_query_does_not_suppress_independent_extraction(self) -> None:
         g = copy.deepcopy(self.g)
         for record in g["payload"]["case_list"][0]["structured_report"]["DxItems"].values():
             for query in record["visualAttrQueries"]:
                 query["criteria_status"] = "unmapped"
                 query["diagnosticCriteria"] = None
-        artifact, loads = self._build(_FakeExtractor({}), g=g)
+        extractor = _FakeExtractor({})
+        artifact, loads = self._build(extractor, g=g)
         validate_artifact(artifact, "H.MatchedROIs")
-        self.assertEqual([], loads)
+        self.assertEqual([1], loads)
+        self.assertEqual(
+            {roi["roi_id"] for _, roi in iter_rois(self.e["payload"])},
+            set(extractor.calls),
+        )
         reasons = {
             event["reason"]
             for _, roi in iter_rois(artifact["payload"])
             for event in roi["selection_history"][1:]
         }
         self.assertEqual({"query_unmapped", "stain_not_in_reference_wsi"}, reasons)
-        self.assertFalse(
+        self.assertTrue(
             artifact["payload"]["reference_versions"]["visual_attribute_extraction"]["models_loaded"]
         )
 
@@ -287,6 +361,23 @@ class NativeVisualFilterTests(unittest.TestCase):
         validate_artifact(artifact, "H.MatchedROIs")
         self.assertEqual([], loads)
         self.assertEqual([], list(iter_rois(artifact["payload"])))
+
+    def test_j_rejects_incomplete_model_scores(self) -> None:
+        extractor = _FakeExtractor(
+            {
+                "case-001-case-001-he-roi-001": POSITIVE,
+                "case-001-case-001-he-roi-002": NEGATIVE,
+            }
+        )
+        self._build(extractor)
+        broken = copy.deepcopy(self.latest_j)
+        roi = next(roi for _, roi in iter_rois(broken["payload"]))
+        model = roi["visualAttrs_info"]["models"]["PLIP"]
+        category = next(iter(model.values()))
+        scores = next(iter(category.values()))["scores"]
+        del scores[next(iter(scores))]
+        with self.assertRaisesRegex(ContractError, "scores are incomplete"):
+            validate_artifact(broken, "J.VisualAttributes")
 
     def test_model_disagreement_is_skipped(self) -> None:
         empty = {"Cellular_and_Nuclear": {"Chromatin": []}}
@@ -307,16 +398,16 @@ class NativeVisualFilterTests(unittest.TestCase):
         )
         self.assertTrue(all("query_id" in event for event in he_events))
 
-    def test_forward_policy_selects_when_one_disagreeing_model_is_informative(self) -> None:
-        self.config["matching"]["selection_policy"] = "forward_all_informative"
-
+    def test_must_false_and_not_mentioned_do_not_forward(self) -> None:
         class _DisagreeingExtractor(_FakeExtractor):
             def extract(self, image):
                 result = super().extract(image)
                 for model, prediction in (("PLIP", "Regular"), ("CONCH", "Vesicular")):
-                    result["models"][model]["Cellular_and_Nuclear"]["Chromatin"][
-                        "prediction"
-                    ] = prediction
+                    cellular = result["models"][model].get(
+                        "Cellular_and_Nuclear"
+                    )
+                    if cellular is not None:
+                        cellular["Chromatin"]["prediction"] = prediction
                 return result
 
         empty = {"Cellular_and_Nuclear": {"Chromatin": []}}
@@ -338,11 +429,12 @@ class NativeVisualFilterTests(unittest.TestCase):
                 if event.get("query_id") == "case-001-query-001"
             )
             self.assertEqual(
-                ("selected", "informative_visual_attributes_forwarded"),
+                ("skipped", "insufficient_visual_evidence"),
                 (event["status"], event["reason"]),
             )
             matching = roi["visualAttrs_info"]["matching"]["case-001-query-001"]
-            self.assertEqual("forward_all_informative", matching["selection_policy"])
+            self.assertEqual("condition_allowlist", matching["selection_policy"])
+            self.assertEqual([], matching["forwarded_attributes"])
             self.assertEqual(
                 "PLIP",
                 matching["condition_hits"]["Must_False"][0]["model"],
@@ -362,7 +454,7 @@ class NativeVisualFilterTests(unittest.TestCase):
 
         self.assertEqual([1], loads)
         self.assertEqual(
-            {"case-001-case-001-he-roi-001", "case-001-case-001-he-roi-002"},
+            {roi["roi_id"] for _, roi in iter_rois(self.e["payload"])},
             set(extractor.calls),
         )
         reference = artifact["payload"]["reference_versions"]
@@ -420,7 +512,7 @@ class NativeVisualFilterTests(unittest.TestCase):
         )
         for e, g, message in cases:
             with self.assertRaisesRegex(ValueError, message):
-                build_example_artifact(e, g, "person-d/visual-filter:0.4.0")
+                self._build_example(e=e, g=g)
             with self.assertRaisesRegex(ValueError, message):
                 self._build(_FakeExtractor({}), e=e, g=g)
 
@@ -434,20 +526,18 @@ class NativeVisualFilterTests(unittest.TestCase):
                 g = copy.deepcopy(self.g)
                 g["payload"]["reference_versions"].update(legacy)
                 with self.assertRaisesRegex(ValueError, "predates the condition-free"):
-                    build_example_artifact(
-                        self.e, g, "person-d/visual-filter:0.4.0"
-                    )
+                    self._build_example(g=g)
                 with self.assertRaisesRegex(ValueError, "predates the condition-free"):
                     self._build(_FakeExtractor({}), g=g)
 
         g = copy.deepcopy(self.g)
         g["payload"]["reference_versions"] = {"unknown_source": {}}
         with self.assertRaisesRegex(ValueError, "does not establish"):
-            build_example_artifact(self.e, g, "person-d/visual-filter:0.4.0")
+            self._build_example(g=g)
         with self.assertRaisesRegex(ValueError, "does not establish"):
             self._build(_FakeExtractor({}), g=g)
 
-    def test_criteria_option_the_vocabulary_cannot_reach_blocks_selection(self) -> None:
+    def test_unreachable_condition_is_audit_only(self) -> None:
         vocabulary = _full_vocabulary(self.g)
         vocabulary["Architecture"]["Pattern"].remove("Simple Tubular/Branching Structures")
         extractor = _FakeExtractor(
@@ -464,11 +554,11 @@ class NativeVisualFilterTests(unittest.TestCase):
             events = {event["query_id"]: event for event in roi["selection_history"][1:]}
             matching = roi["visualAttrs_info"]["matching"]
             # The synthetic fixture marks this unreachable option Must_False.
-            self.assertEqual("skipped", events["case-001-query-001"]["status"])
+            self.assertEqual("selected", events["case-001-query-001"]["status"])
             self.assertIn("Architecture.Pattern", matching["case-001-query-001"]["must_unverifiable"])
-            # The synthetic queries carry no Must condition, so reachability does not affect them.
+            # The three passing conditions still select independently of reachability and score.
             self.assertEqual("selected", events["case-001-query-004"]["status"])
-            self.assertEqual("rejected", events["case-001-query-005"]["status"])
+            self.assertEqual("selected", events["case-001-query-005"]["status"])
 
     def test_malformed_criteria_fail_at_the_input_boundary(self) -> None:
         g = copy.deepcopy(self.g)
@@ -477,7 +567,7 @@ class NativeVisualFilterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "case-001-query-001 diagnosticCriteria is missing 'version'"):
             self._build(_FakeExtractor({}), g=g)
         with self.assertRaisesRegex(ValueError, "diagnosticCriteria is missing 'version'"):
-            build_example_artifact(self.e, g, "person-d/visual-filter:0.4.0")
+            self._build_example(g=g)
 
     def test_unsupported_criteria_version_fails_in_both_modes(self) -> None:
         g = _with_criteria_version(self.g, "0.0.0")
@@ -485,7 +575,7 @@ class NativeVisualFilterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, message):
             self._build(_FakeExtractor({}), g=g)
         with self.assertRaisesRegex(ValueError, message):
-            build_example_artifact(self.e, g, "person-d/visual-filter:0.4.0")
+            self._build_example(g=g)
 
     def test_label_map_digest_is_enforced(self) -> None:
         self.config["matching"]["label_map_sha256"] = "0" * 64
@@ -504,10 +594,15 @@ class NativeVisualFilterTests(unittest.TestCase):
 class ExampleModeTests(unittest.TestCase):
     def test_example_mode_matches_canonical_expected_output(self) -> None:
         config = json.loads((COMPONENT / "configs/example.json").read_text(encoding="utf-8"))
-        artifact = build_example_artifact(
-            _load("E_rois.valid.json"), _load("G_queries.valid.json"), config["component_version"]
+        j_artifact = build_example_attributes(
+            _load("E_rois.valid.json"), config
+        )
+        validate_artifact(j_artifact, "J.VisualAttributes")
+        artifact = build_matching_artifact(
+            j_artifact, _load("G_queries.valid.json"), config
         )
         validate_artifact(artifact, "H.MatchedROIs")
+        self.assertEqual(_load("J_attributes.expected.json"), j_artifact)
         self.assertEqual(_load("H_matches.expected.json"), artifact)
 
     def test_cli_rejects_invalid_inputs_without_writing_h(self) -> None:
@@ -522,13 +617,43 @@ class ExampleModeTests(unittest.TestCase):
                 e_path, g_path = Path(directory) / f"{name}_E.json", Path(directory) / f"{name}_G.json"
                 e_path.write_text(json.dumps(e_doc), encoding="utf-8")
                 g_path.write_text(json.dumps(g_doc), encoding="utf-8")
+                j_path = Path(directory) / f"{name}_J.json"
                 output = Path(directory) / f"{name}_H.json"
+                extraction = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "components.person_d.visual_attribute_extraction",
+                        "--input",
+                        str(e_path),
+                        "--output",
+                        str(j_path),
+                        "--config", "components/person_d/configs/example.json",
+                    ],
+                    cwd=PROJECT_ROOT,
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                )
+                if name == "geometry":
+                    self.assertNotEqual(0, extraction.returncode)
+                    self.assertFalse(j_path.exists(), name)
+                    self.assertFalse(output.exists(), name)
+                    continue
+                self.assertEqual(0, extraction.returncode, extraction.stderr)
                 result = subprocess.run(
                     [
-                        sys.executable, "-m", "components.person_d.visual_filter",
-                        "--input", str(e_path), "--input", str(g_path),
-                        "--output", str(output),
-                        "--config", "components/person_d/configs/example.json",
+                        sys.executable,
+                        "-m",
+                        "components.person_d.matching_filter",
+                        "--input",
+                        str(j_path),
+                        "--input",
+                        str(g_path),
+                        "--output",
+                        str(output),
+                        "--config",
+                        "components/person_d/configs/example.json",
                     ],
                     cwd=PROJECT_ROOT,
                     capture_output=True,

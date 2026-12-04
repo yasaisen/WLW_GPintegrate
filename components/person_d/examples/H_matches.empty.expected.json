@@ -3,7 +3,7 @@
   "schema_version": "2.0",
   "artifact_id": "H-case-001",
   "case_id": "case-001",
-  "producer": "person-d/visual-filter:0.4.0",
+  "producer": "person-d/visual-attributes:0.4.0",
   "payload": {
     "data_mode": "inference",
     "DxItem_list": [
@@ -37,6 +37,11 @@
             "sha256": "9de99e2380107d97029fb07a21b2c04df2579e28f4e18d6955adf548248fc694"
           }
         }
+      },
+      "visual_attribute_source": {
+        "artifact_id": "J-case-001",
+        "producer": "person-d/visual-attributes:0.4.0",
+        "schema_version": "2.0"
       },
       "visual_attribute_extraction": {
         "backend": "plip+conch",
@@ -82,6 +87,185 @@
         },
         "example_dir": "reference/person_d/template_ref/Example/ROI_Analysis",
         "example_tree_sha256": "b4219bea309ffa8190d581df041b18b8a1eacd0bc0d3dfdb32279da9339317de",
+        "vocabulary": {
+          "Cellular_and_Nuclear": {
+            "Cell_Pleomorphism": [
+              "Monomorphic",
+              "Mild",
+              "Moderate",
+              "Severe"
+            ],
+            "Cytological_Atypia": [
+              "Absent",
+              "Low-grade/Mild",
+              "Intermediate-grade/Moderate",
+              "High-grade/Severe"
+            ],
+            "Chromatin": [
+              "Regular",
+              "Vesicular",
+              "Coarsely clumped",
+              "Hyperchromatic",
+              "Salt-and-pepper",
+              "Smudged"
+            ],
+            "Nuclear_Size": [
+              "Uniform",
+              "Enlargement",
+              "Variable"
+            ],
+            "Nuclear_Shape": [
+              "Uniform",
+              "Spindle",
+              "Irregular/Pleomorphic",
+              "Vesicular",
+              "Variable"
+            ],
+            "Prominent_Nucleoli": [
+              "Absent",
+              "Present"
+            ],
+            "Epithelial_Cell_Shape": [
+              "Bilayered",
+              "Cuboidal/Columnar",
+              "Squamous",
+              "Polygonal",
+              "Plasmacytoid",
+              "Spindle"
+            ],
+            "Polarity": [
+              "Maintained",
+              "Partially lost",
+              "Completely lost"
+            ],
+            "Cytoplasmic_Features": [
+              "Amphophilic to Pale Eosinophilic",
+              "Eosinophilic/Granular",
+              "Clear/Glycogenated",
+              "Vacuolated/Foamy/Lipid-rich",
+              "Signet-ring",
+              "Hobnail",
+              "N/A"
+            ],
+            "Mitotic_Activity": [
+              "Inconspicuous",
+              "Present/Brisk",
+              "Atypical figures present",
+              "N/A"
+            ]
+          },
+          "Architecture": {
+            "Pattern": [
+              "N/A",
+              "Absent, No special pattern",
+              "Simple Tubular/Branching Structures",
+              "Comedo",
+              "Solid",
+              "Cribriform",
+              "Papillary",
+              "Trabecular/Cords",
+              "Single file",
+              "fenestrated",
+              "micropapillary",
+              "Tubular/Glandular",
+              "Cystic/Microcystic",
+              "Syncytial",
+              "Nests/Morules"
+            ],
+            "Specific_Sub_Architectures": [
+              "N/A",
+              "Absent, No special pattern",
+              "Rigid bridges",
+              "Arches",
+              "Bulbous",
+              "thin/stretched bridge",
+              "bars",
+              "microrosettes",
+              "One to several layers"
+            ],
+            "Architectural_Atypia": [
+              "Absent",
+              "Mild/Moderate",
+              "Severe"
+            ],
+            "Lumina_Shape": [
+              "Round/Oval",
+              "Slit-like/Compressed",
+              "Irregular/Angulated",
+              "N/A"
+            ],
+            "Tumour_Border": [
+              "Absent, No tumour",
+              "Well-circumscribed/Pushing",
+              "Irregular/Infiltrative",
+              "Pseudoinfiltrative",
+              "N/A"
+            ],
+            "Myoepithelial_Cell_Layer": [
+              "Visibly Intact/Prominent",
+              "Attenuated/Indiscernible",
+              "Visibly Absent",
+              "N/A"
+            ]
+          },
+          "Special_Features": {
+            "Apocrine_Differentiation": [
+              "Absent",
+              "Present"
+            ],
+            "Apical_Snout": [
+              "Absent",
+              "Present"
+            ],
+            "Endoluminal_Secretion": [
+              "Absent",
+              "Physiological",
+              "Present",
+              "Eosinophilic/Proteinaceous",
+              "Mucinous",
+              "Cellular debris",
+              "Mucin pools/Extracellular mucin"
+            ],
+            "Necrosis": [
+              "Absent",
+              "Focal/Punctate",
+              "Comedonecrosis",
+              "Present, Not Otherwise Specified"
+            ],
+            "Calcifications": [
+              "Absent",
+              "Coarse/Popcorn",
+              "Psammomatous",
+              "Fine pleomorphic/Clustered",
+              "microcalcifications",
+              "amorphous",
+              "linear",
+              "branching",
+              "Present, Not Otherwise Specified"
+            ],
+            "Squamous_Sebaceous_Differentiation": [
+              "Absent",
+              "Squamous",
+              "Sebaceous",
+              "Present, Not Otherwise Specified",
+              "N/A"
+            ],
+            "Stromal_Characteristics": [
+              "Fibrofatty/Loose Intralobular",
+              "Desmoplastic/Fibrotic",
+              "Fibroelastotic",
+              "Myxoid/Chondromyxoid",
+              "Oedematous",
+              "N/A"
+            ],
+            "Tumour_Infiltrating_Lymphocytes": [
+              "Absent/Sparse",
+              "Mild/Moderate",
+              "Prominent/Rich",
+              "N/A"
+            ]
+          }
+        },
         "models_loaded": false
       },
       "visual_matching_filter": {

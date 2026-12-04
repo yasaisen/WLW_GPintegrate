@@ -51,6 +51,7 @@ PROFILES = {
         "knowledge_retrieval": ROOT / "components/person_b/configs/dense.default.json",
         "query_generation": ROOT / "components/person_a/configs/query_generation.production.json",
         "interest_pattern": ROOT / "components/person_c/configs/region_proposal.json",
+        "visual_attribute_extraction": ROOT / "components/person_d/configs/native.json",
         "visual_filter": ROOT / "components/person_d/configs/native.json",
         "clee": ROOT / "components/person_e/configs/native.json",
     },
@@ -59,6 +60,7 @@ PROFILES = {
         "knowledge_retrieval": ROOT / "components/person_b/configs/example.json",
         "query_generation": ROOT / "components/person_a/configs/example.json",
         "interest_pattern": ROOT / "components/person_c/configs/example.json",
+        "visual_attribute_extraction": ROOT / "components/person_d/configs/example.json",
         "visual_filter": ROOT / "components/person_d/configs/example.json",
         "clee": ROOT / "components/person_e/configs/default.json",
     },
@@ -89,11 +91,17 @@ COMPONENTS = {
         "image": "wlw/person-a:0.10.0-lab23-production",
         "gpu": True,
     },
-    "visual_filter": {
-        "module": "components.person_d.visual_filter",
+    "visual_attribute_extraction": {
+        "module": "components.person_d.visual_attribute_extraction",
         "image_env": "WLW_IMAGE_PERSON_D",
         "image": "wlw/person-d:0.4.0-lab24-production",
         "gpu": True,
+    },
+    "visual_filter": {
+        "module": "components.person_d.matching_filter",
+        "image_env": "WLW_IMAGE_PERSON_D",
+        "image": "wlw/person-d:0.4.0-lab24-production",
+        "gpu": False,
     },
     "clee": {
         "module": "components.person_e.clee",
@@ -426,6 +434,9 @@ def _load_profile_configs(profile: str) -> dict[str, Path]:
                 is True
             ),
             "interest_pattern": documents["interest_pattern"].get("mode") == "region_proposal",
+            "visual_attribute_extraction": (
+                documents["visual_attribute_extraction"].get("mode") == "native"
+            ),
             "visual_filter": (
                 documents["visual_filter"].get("mode") == "native"
                 and documents["visual_filter"].get("matching", {}).get("enable") is True
@@ -1471,6 +1482,7 @@ def main(*, default_executor: str | None = None) -> None:
             e = case_artifacts / "E_rois.json"
             f = case_artifacts / "F_chunks.json"
             g = case_artifacts / "G_queries.json"
+            j = case_artifacts / "J_attributes.json"
             h = case_artifacts / "H_matches.json"
             selected_rois = case_artifacts / "I_selected_rois.json"
             external_wsi_mounts = (
@@ -1515,7 +1527,8 @@ def main(*, default_executor: str | None = None) -> None:
                 ("interest_pattern", [case_input], e),
                 ("knowledge_retrieval", [literature, d], f),
                 ("query_generation", [d, f], g),
-                ("visual_filter", [e, g], h),
+                ("visual_attribute_extraction", [e], j),
+                ("visual_filter", [j, g], h),
             ]
             if not args.pass_to_hpc_clee:
                 stages.append(("clee", [d, h], selected_rois))
@@ -1623,6 +1636,9 @@ def main(*, default_executor: str | None = None) -> None:
                 passed_case["case_input_path"] = case_input.relative_to(
                     artifacts
                 ).as_posix()
+                passed_case["visual_attributes_path"] = j.relative_to(
+                    artifacts
+                ).as_posix()
                 passed_case["elapsed_seconds_before_handoff"] = round(
                     sum(item["elapsed_seconds"] for item in case_execution), 3
                 )
@@ -1632,6 +1648,9 @@ def main(*, default_executor: str | None = None) -> None:
                     {
                         "case_id": case_id,
                         "case_input_path": case_input.relative_to(
+                            artifacts
+                        ).as_posix(),
+                        "visual_attributes_path": j.relative_to(
                             artifacts
                         ).as_posix(),
                         "selected_rois_path": selected_rois.relative_to(

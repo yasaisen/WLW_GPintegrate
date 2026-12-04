@@ -1,20 +1,21 @@
 {
-  "description": "native-mode structure for E_rois.valid.json + G_queries.valid.json; one event per ROI and query; every mapped reference-WSI query with evidence from either model is forwarded; every matched event must follow score_rule (configs/native.json matching)",
+  "description": "native-mode structure for E_rois.valid.json + G_queries.valid.json; one event per ROI and query; a mapped reference-WSI query is forwarded when either model hits Must_True, High_Possibly_True, or Low_Possibly_True; every matched event must follow matching_rule (configs/native.json matching)",
   "case_id": "case-001",
-  "producer": "person-d/visual-filter:0.4.0",
+  "producer": "person-d/visual-attributes:0.4.0",
   "models_loaded": true,
-  "score_rule": {
-    "selection_policy": "forward_all_informative",
-    "condition_weights": {
-      "Must_True": 1.0,
-      "High_Possibly_True": 1.0,
-      "Low_Possibly_True": -1.0,
-      "Must_False": -1.0
-    },
-    "score_threshold": 0.0,
-    "min_evaluated_attributes": 1,
-    "unverified_must_true": "skip",
-    "score_tolerance": 1e-06
+  "matching_rule": {
+    "selection_policy": "condition_allowlist",
+    "forwarded_conditions": [
+      "Must_True",
+      "High_Possibly_True",
+      "Low_Possibly_True"
+    ],
+    "non_forwarded_conditions": [
+      "Must_False",
+      "Negligible",
+      "Not_Mentioned"
+    ],
+    "min_evaluated_attributes": 1
   },
   "roi_ids": [
     "case-001-case-001-er-roi-001",
@@ -97,29 +98,29 @@
       "roi_id": "case-001-case-001-he-roi-001",
       "dx_pair_id": "case-001-dx-001",
       "query_id": "case-001-query-001",
-      "status": "selected",
-      "reason": "informative_visual_attributes_forwarded"
+      "status_in": ["selected", "skipped"],
+      "reason_in": ["informative_visual_attributes_forwarded", "insufficient_visual_evidence"]
     },
     {
       "roi_id": "case-001-case-001-he-roi-001",
       "dx_pair_id": "case-001-dx-001",
       "query_id": "case-001-query-004",
-      "status": "selected",
-      "reason": "informative_visual_attributes_forwarded"
+      "status_in": ["selected", "skipped"],
+      "reason_in": ["informative_visual_attributes_forwarded", "insufficient_visual_evidence"]
     },
     {
       "roi_id": "case-001-case-001-he-roi-001",
       "dx_pair_id": "case-001-dx-001",
       "query_id": "case-001-query-005",
-      "status": "selected",
-      "reason": "informative_visual_attributes_forwarded"
+      "status_in": ["selected", "skipped"],
+      "reason_in": ["informative_visual_attributes_forwarded", "insufficient_visual_evidence"]
     },
     {
       "roi_id": "case-001-case-001-he-roi-001",
       "dx_pair_id": "case-001-dx-002",
       "query_id": "case-001-query-002",
-      "status": "selected",
-      "reason": "informative_visual_attributes_forwarded"
+      "status_in": ["selected", "skipped"],
+      "reason_in": ["informative_visual_attributes_forwarded", "insufficient_visual_evidence"]
     },
     {
       "roi_id": "case-001-case-001-he-roi-001",
@@ -132,29 +133,29 @@
       "roi_id": "case-001-case-001-he-roi-002",
       "dx_pair_id": "case-001-dx-001",
       "query_id": "case-001-query-001",
-      "status": "selected",
-      "reason": "informative_visual_attributes_forwarded"
+      "status_in": ["selected", "skipped"],
+      "reason_in": ["informative_visual_attributes_forwarded", "insufficient_visual_evidence"]
     },
     {
       "roi_id": "case-001-case-001-he-roi-002",
       "dx_pair_id": "case-001-dx-001",
       "query_id": "case-001-query-004",
-      "status": "selected",
-      "reason": "informative_visual_attributes_forwarded"
+      "status_in": ["selected", "skipped"],
+      "reason_in": ["informative_visual_attributes_forwarded", "insufficient_visual_evidence"]
     },
     {
       "roi_id": "case-001-case-001-he-roi-002",
       "dx_pair_id": "case-001-dx-001",
       "query_id": "case-001-query-005",
-      "status": "selected",
-      "reason": "informative_visual_attributes_forwarded"
+      "status_in": ["selected", "skipped"],
+      "reason_in": ["informative_visual_attributes_forwarded", "insufficient_visual_evidence"]
     },
     {
       "roi_id": "case-001-case-001-he-roi-002",
       "dx_pair_id": "case-001-dx-002",
       "query_id": "case-001-query-002",
-      "status": "selected",
-      "reason": "informative_visual_attributes_forwarded"
+      "status_in": ["selected", "skipped"],
+      "reason_in": ["informative_visual_attributes_forwarded", "insufficient_visual_evidence"]
     },
     {
       "roi_id": "case-001-case-001-he-roi-002",

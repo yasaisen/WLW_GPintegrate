@@ -51,6 +51,7 @@ PROFILES = {
         for stage in (
             "report_decompose",
             "interest_pattern",
+            "visual_attribute_extraction",
             "visual_filter",
             "clee",
         )
@@ -73,7 +74,7 @@ CONDITION_LABELS = {
 
 
 def _load_profile_configs(profile: str) -> tuple[dict[str, Path], dict[str, dict]]:
-    """Load the four selected configs and reject bypasses in production."""
+    """Load the selected configs and reject bypasses in production."""
 
     configs = PROFILES[profile]
     documents: dict[str, dict] = {}
@@ -89,6 +90,8 @@ def _load_profile_configs(profile: str) -> tuple[dict[str, Path], dict[str, dict
         invalid = []
         if documents["interest_pattern"].get("mode") != "region_proposal":
             invalid.append("interest_pattern")
+        if documents["visual_attribute_extraction"].get("mode") != "native":
+            invalid.append("visual_attribute_extraction")
         visual_filter = documents["visual_filter"]
         if (
             visual_filter.get("mode") != "native"
@@ -639,6 +642,7 @@ def main() -> None:
             d_path = case_artifacts / "D_dx_pairs.json"
             e_path = case_artifacts / "E_rois.json"
             g_path = case_artifacts / "G_static_queries.json"
+            j_path = case_artifacts / "J_attributes.json"
             h_path = case_artifacts / "H_matches.json"
             i_path = case_artifacts / "I_selected_rois.json"
             external_wsi_mounts = (
@@ -766,7 +770,8 @@ def main() -> None:
             log.flush()
 
             remaining_stages = [
-                ("visual_filter", [e_path, g_path], h_path),
+                ("visual_attribute_extraction", [e_path], j_path),
+                ("visual_filter", [j_path, g_path], h_path),
             ]
             if not args.pass_to_hpc_clee:
                 remaining_stages.append(("clee", [d_path, h_path], i_path))
@@ -801,6 +806,9 @@ def main() -> None:
                 ).as_posix(),
                 "dx_pairs_path": d_path.relative_to(artifacts).as_posix(),
                 "rois_path": e_path.relative_to(artifacts).as_posix(),
+                "visual_attributes_path": j_path.relative_to(
+                    artifacts
+                ).as_posix(),
                 "static_queries_path": g_path.relative_to(
                     artifacts
                 ).as_posix(),

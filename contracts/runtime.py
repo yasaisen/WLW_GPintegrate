@@ -29,6 +29,7 @@ CONTRACT_SCHEMAS = {
     "G.VisualAttributeQueries": "G_visual_attribute_queries.schema.json",
     "H.MatchedROIs": "H_matched_rois.schema.json",
     "I.CLEESelectedROIs": "I_clee_selected_rois.schema.json",
+    "J.VisualAttributes": "J_attributes.schema.json",
 }
 
 
@@ -129,6 +130,10 @@ def _validate(
         raise ContractError(f"{path}: expected {expected}, got {_typename(value)}")
 
     if isinstance(value, dict):
+        if len(value) < schema.get("minProperties", 0):
+            raise ContractError(
+                f"{path}: expected at least {schema['minProperties']} properties"
+            )
         properties = schema.get("properties", {})
         for key in schema.get("required", []):
             if key not in value:
@@ -236,9 +241,79 @@ def _validate_selection_semantics(artifact: dict[str, Any]) -> None:
         return
 
     for case in cases:
+        j_vocabulary = None
+        if artifact["contract"] == "J.VisualAttributes":
+            if case.get("case_id") != artifact.get("case_id"):
+                raise ContractError("J case_id does not match its payload case")
+            extraction = payload.get("reference_versions", {}).get(
+                "visual_attribute_extraction", {}
+            )
+            candidate_vocabulary = extraction.get("vocabulary")
+            if isinstance(candidate_vocabulary, dict):
+                j_vocabulary = candidate_vocabulary
         for block in case.get("tissue_blocks", []):
             for stain in block.get("stains", []):
                 for roi in stain.get("roi_list", []):
+                    if artifact["contract"] == "J.VisualAttributes":
+                        info = roi["visualAttrs_info"]
+                        status = info["status"]
+                        if status == "extracted" and "models" not in info:
+                            raise ContractError(
+                                f"ROI {roi.get('roi_id')}: extracted J ROI requires models"
+                            )
+                        if status == "extracted" and j_vocabulary is None:
+                            raise ContractError(
+                                f"ROI {roi.get('roi_id')}: extracted J ROI requires "
+                                "the extraction vocabulary"
+                            )
+                        if status == "extracted":
+                            expected = {
+                                (category, attribute): set(options)
+                                for category, attributes in j_vocabulary.items()
+                                for attribute, options in attributes.items()
+                            }
+                            for model_name, prediction in info["models"].items():
+                                actual = {
+                                    (category, attribute): attribute_info
+                                    for category, attributes in prediction.items()
+                                    for attribute, attribute_info in attributes.items()
+                                }
+                                if set(actual) != set(expected):
+                                    raise ContractError(
+                                        f"ROI {roi.get('roi_id')}: {model_name} attribute "
+                                        "set differs from the extraction vocabulary"
+                                    )
+                                for key, options in expected.items():
+                                    attribute_info = actual[key]
+                                    scores = attribute_info["scores"]
+                                    if set(scores) != options:
+                                        raise ContractError(
+                                            f"ROI {roi.get('roi_id')}: {model_name} "
+                                            f"{key[0]}.{key[1]} scores are incomplete"
+                                        )
+                                    labels = attribute_info["prediction"]
+                                    if labels is None:
+                                        labels = []
+                                    elif isinstance(labels, str):
+                                        labels = [labels]
+                                    if not set(labels) <= options:
+                                        raise ContractError(
+                                            f"ROI {roi.get('roi_id')}: {model_name} "
+                                            f"{key[0]}.{key[1]} predicts an unknown option"
+                                        )
+                                    best = attribute_info["decision"][
+                                        "best_scored_option"
+                                    ]
+                                    if best not in options:
+                                        raise ContractError(
+                                            f"ROI {roi.get('roi_id')}: {model_name} "
+                                            f"{key[0]}.{key[1]} decision names an "
+                                            "unknown option"
+                                        )
+                        if status == "skipped" and "models" in info:
+                            raise ContractError(
+                                f"ROI {roi.get('roi_id')}: skipped J ROI cannot contain models"
+                            )
                     events = roi.get("selection_history", [])
                     for event in events:
                         status = event["status"]

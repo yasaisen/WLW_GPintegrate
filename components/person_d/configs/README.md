@@ -22,7 +22,7 @@ python -c "import json, torch; from pathlib import Path; from conch.open_clip_cu
 
 | Key | Meaning |
 |---|---|
-| `component_version` | Written as the H `producer`; must match `component.yaml` and the image tag. |
+| `component_version` | Written as the J and H `producer`; must match `component.yaml` and the image tag. |
 | `device` | `cuda`, `cuda:<n>`, or `cpu`. A CUDA device fails when CUDA is unavailable; there is no silent CPU fallback. |
 | `extraction.prompts_path` | Attribute vocabulary, option descriptions, multi-select attributes, and PLIP/CONCH prompts. |
 | `extraction.prompts_sha256` | Required SHA-256 of the prompt asset, checked at the start of every native run; a mismatch fails. |
@@ -31,7 +31,7 @@ python -c "import json, torch; from pathlib import Path; from conch.open_clip_cu
 | `extraction.plip.support_files_sha256` | Required SHA-256 of the five PLIP snapshot files read besides `pytorch_model.bin` (`config.json`, `preprocessor_config.json`, `special_tokens_map.json`, `tokenizer.json`, `tokenizer_config.json`), checked before the models load; a mismatch fails. |
 | `extraction.plip.weight_path` | Local `vinid/plip` snapshot directory. `revision` records the expected Hugging Face revision. |
 | `extraction.conch.checkpoint_path` | Local CONCH `pytorch_model.bin`; `model_name` selects the CONCH model config. |
-| `extraction.plip.sha256`, `extraction.conch.sha256` | Expected SHA-256 of PLIP `pytorch_model.bin` and the CONCH checkpoint, checked before loading; a mismatch fails. `null` leaves the file unverified and is recorded in H. CONCH loads with `strict=False`, so set its value once the gated file is obtained. |
+| `extraction.plip.sha256`, `extraction.conch.sha256` | Expected SHA-256 of PLIP `pytorch_model.bin` and the CONCH checkpoint, checked before loading; a mismatch fails. `null` leaves the file unverified and is recorded in J (and retained by H). CONCH loads with `strict=False`, so set its value once the gated file is obtained. |
 | `extraction.image_score_weight` | Weight of image-to-option-prompt similarity. |
 | `extraction.text_score_weight` | Weight of custom-text-prompt-to-option similarity; used when `use_custom_text_prompt` is true. |
 | `extraction.example_score_weight` | Weight of image-to-example-prototype similarity; used when `use_example_prototypes` is true. |
@@ -40,10 +40,7 @@ python -c "import json, torch; from pathlib import Path; from conch.open_clip_cu
 | `extraction.decision_thresholds` | Per-model minimum winning fused similarity. Below it, lab_20-style fallback returns `Absent` when available, otherwise `N/A`, otherwise no effective label. `Absent` is not a scored winning alternative. Multi-select attributes apply the threshold before `multi_select_margin`. |
 | `extraction.enable_prompt_chunking`, `token_safety_margin`, `fallback_words_per_chunk` | Long option prompts are split into chunks whose embeddings are averaged. |
 | `matching.enable` | Boolean switch for the matching filter; defaults to `true` when omitted. When `false`, PLIP/CONCH extraction still runs, the label map is not loaded, and mapped queries on reference-WSI ROIs pass through as `selected` with reason `matching_disabled_passthrough`. This bypass is intended for controlled downstream integration tests, not diagnostic filtering. |
-| `matching.selection_policy` | `forward_all_informative` selects when either PLIP or CONCH maps at least the configured number of unique attributes to any informative condition; model agreement and condition polarity are not gates. `strict_match` retains the historical consensus/Must/score behavior for compatibility testing. |
 | `matching.label_map_path` | Extraction-label to diagnosticCriteria-option aliases; its `criteria_version` must equal G `diagnosticCriteria.version`. |
 | `matching.label_map_sha256` | Required SHA-256 of the label map, checked at the start of every native run; a mismatch fails. |
-| `matching.condition_weights` | Audit weight in [-1, 1] for each informative condition. It gates selection only under `strict_match`. |
-| `matching.score_threshold` | Historical score threshold within [-1, 1]; audit-only under `forward_all_informative`, selection gate under `strict_match`. |
-| `matching.min_evaluated_attributes` | Under production policy, minimum unique attributes for which either model supplies informative evidence; fewer yields `skipped` with `insufficient_visual_evidence`. |
-| `matching.unverified_must_true` | Compatibility behavior for unverified Must conditions under `strict_match`; audit-only under `forward_all_informative`. |
+| `matching.condition_weights` | Audit weight in [-1, 1] for the four scored conditions. It does not gate selection. |
+| `matching.min_evaluated_attributes` | Minimum unique attributes for which either model hits `Must_True`, `High_Possibly_True`, or `Low_Possibly_True`; fewer yields `skipped` with `insufficient_visual_evidence`. `Must_False`, `Negligible`, and `Not_Mentioned` do not count and do not veto another passing hit. |

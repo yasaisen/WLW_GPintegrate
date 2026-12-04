@@ -497,6 +497,9 @@ class ContractExamplePipelineTest(unittest.TestCase):
             run_pipeline._validate_production_chunk_counts(documents),
         )
         self.assertEqual("region_proposal", documents["interest_pattern"]["mode"])
+        self.assertEqual(
+            "native", documents["visual_attribute_extraction"]["mode"]
+        )
         self.assertEqual("native", documents["visual_filter"]["mode"])
         self.assertIs(True, documents["visual_filter"]["matching"]["enable"])
         self.assertEqual("native", documents["clee"]["backend"]["mode"])
@@ -595,6 +598,41 @@ class ContractExamplePipelineTest(unittest.TestCase):
         for value in ("0", "-1", "not-an-integer"):
             with self.subTest(value=value), self.assertRaises(Exception):
                 run_pipeline._positive_chunk_num(value)
+
+    def test_person_d_docker_commands_use_independent_entrypoints(self) -> None:
+        e_path = RUN_ROOT / "output/work/E_rois.json"
+        j_path = RUN_ROOT / "output/work/J_attributes.json"
+        g_path = RUN_ROOT / "output/work/G_queries.json"
+        h_path = RUN_ROOT / "output/work/H_matches.json"
+        config = run_pipeline.PROFILES["production"][
+            "visual_attribute_extraction"
+        ]
+
+        extraction = run_pipeline._docker_command(
+            "visual_attribute_extraction",
+            [e_path],
+            j_path,
+            config,
+            [],
+        )
+        matching = run_pipeline._docker_command(
+            "visual_filter",
+            [j_path, g_path],
+            h_path,
+            config,
+            [],
+        )
+
+        self.assertIn(
+            "components.person_d.visual_attribute_extraction", extraction
+        )
+        self.assertIn("--gpus", extraction)
+        self.assertIn("components.person_d.matching_filter", matching)
+        self.assertNotIn("--gpus", matching)
+        self.assertEqual(
+            1, matching.count(run_pipeline._container_run_path(j_path))
+        )
+        self.assertNotIn(run_pipeline._container_run_path(e_path), matching)
 
     def test_data_prefix_resolves_only_relative_contained_wsi_paths(self) -> None:
         WORK.mkdir(parents=True, exist_ok=True)
@@ -1176,6 +1214,7 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 "E.ROIs": "E_rois.json",
                 "F.Chunks": "F_chunks.json",
                 "G.VisualAttributeQueries": "G_queries.json",
+                "J.VisualAttributes": "J_attributes.json",
                 "H.MatchedROIs": "H_matches.json",
                 "I.CLEESelectedROIs": "I_selected_rois.json",
             }
@@ -1193,6 +1232,9 @@ class ContractExamplePipelineTest(unittest.TestCase):
             ]["DxItems"]
             self.assertEqual(["Example_Diagnostic_Item"], list(records))
             self.assertEqual([], records["Example_Diagnostic_Item"]["visualAttrQueries"])
+            self.assertEqual(
+                [], list(iter_rois(results["J.VisualAttributes"]["payload"]))
+            )
             self.assertEqual([], list(iter_rois(results["H.MatchedROIs"]["payload"])))
             self.assertEqual([], list(iter_rois(results["I.CLEESelectedROIs"]["payload"])))
 
@@ -1205,6 +1247,10 @@ class ContractExamplePipelineTest(unittest.TestCase):
             self.assertEqual(
                 "cases/example-case/case_input.json",
                 manifest["completed_cases"][0]["case_input_path"],
+            )
+            self.assertEqual(
+                "cases/example-case/J_attributes.json",
+                manifest["completed_cases"][0]["visual_attributes_path"],
             )
             self.assertEqual(
                 "cases/example-case/I_selected_rois.json",

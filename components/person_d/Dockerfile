@@ -26,7 +26,7 @@ ENV PYTHONPATH=/app \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1 \
     TORCHINDUCTOR_CACHE_DIR=/run/cache/person_d/torchinductor
-ENTRYPOINT ["python3", "-m", "components.person_d.visual_filter"]
+ENTRYPOINT ["python3", "-m", "components.person_d.visual_attribute_extraction"]
 
 # docker build --target test: the runtime image plus the tests, the examples and the mapping
 # document that tests/test_mapping.py compares with mapping_acceptance.json.

@@ -34,7 +34,7 @@
      --out-dir ../run/input/person_d/integration_c
    ```
 
-3. 執行丁，把合成切片掛到 E 記載的 `filepath`：
+3. 先執行 extraction，把合成切片掛到 E 記載的 `filepath`，保存 J：
 
    ```bash
    docker run --rm --gpus all \
@@ -43,6 +43,20 @@
      -v "$(pwd)/../run/input/person_d/integration_c/example-he.tiff:/example/example-he.svs:ro" \
      wlw/person-d:0.4.0 \
      --input /run/input/person_d/integration_c/E_rois.json \
+     --output /run/output/person_d/integration_c/J_attributes.json \
+     --config /app/components/person_d/configs/native.example.json
+   ```
+
+4. 以獨立 matching process 讀 J 與 G，產生 H（不需要 GPU 或 WSI mount）：
+
+   ```bash
+   docker run --rm \
+     --entrypoint python3 \
+     -v "$(pwd)/../reference:/reference:ro" \
+     -v "$(pwd)/../run:/run" \
+     wlw/person-d:0.4.0 \
+     -m components.person_d.matching_filter \
+     --input /run/output/person_d/integration_c/J_attributes.json \
      --input /run/input/person_d/integration_c/G_queries.json \
      --output /run/output/person_d/integration_c/H_matches.json \
      --config /app/components/person_d/configs/native.example.json
@@ -78,12 +92,14 @@ imagecodecs 2026.3.6（Windows 11）產生的 artifact：
 
 - 4 個 ROI 都通過 `roi_wh`／MPP 檢查，讀出的影像尺寸等於 `main_info.roi_wh`
   （800 × 550、1500 × 1300、2048 × 1229、500 × 500）。
+- J 通過 schema，保存 4 個 ROI 的完整 PLIP／CONCH predictions、decisions 與 option scores。
 - H 通過 schema；`roi_id` 與順序、上游 `selection_history`、`level0_info`、`main_info`、`filepath` 不變；
   沒有 ROI 的 IHC stain 保留（`roi_num` 0）。
 - 12 筆 query-level event（4 ROI × 3 query），每筆都有 `dx_pair_id`、`query_id`、`criteria_status`。
-- production policy 下，query 001、004、005 只要 PLIP 或 CONCH 任一模型命中任一 informative
-  condition，皆為 `selected`／`informative_visual_attributes_forwarded`；模型分歧、Must polarity 與
-  signed score 不阻擋。所有經過 matching 的 event 符合
-  `examples/H_matches.native.structure.json` 的 `score_rule`。
+- 固定 condition allowlist 下，query 001、004、005 只要 PLIP 或 CONCH 任一模型命中
+  Must_True、High_Possibly_True 或 Low_Possibly_True，皆為
+  `selected`／`informative_visual_attributes_forwarded`；Must_False、Negligible、Not_Mentioned 不選送
+  也不否決另一個通過條件。所有經過 matching 的 event 符合
+  `examples/H_matches.native.structure.json` 的 `matching_rule`。
 
 實測結果記錄在 `components/person_d/README.md` 的 "Integration with person_c (#1)"。

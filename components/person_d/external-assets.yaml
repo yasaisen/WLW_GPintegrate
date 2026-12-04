@@ -1,4 +1,4 @@
-compatible_contracts: [E.ROIs@2.0, G.VisualAttributeQueries@2.0, H.MatchedROIs@2.0]
+compatible_contracts: [E.ROIs@2.0, J.VisualAttributes@2.0, G.VisualAttributeQueries@2.0, H.MatchedROIs@2.0]
 # The pinned digests are also in configs/native*.json (*sha256 keys); every native run and
 # `python -m components.person_d.verify_assets` fail when an asset differs from them.
 # mapping_acceptance.json records the accepted vocabulary-to-criteria mapping of the prompt asset
