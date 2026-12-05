@@ -9,7 +9,11 @@ from unittest.mock import patch
 
 import torch
 
-from components.person_e.model.modelBuilder import SUPPORTED_MODEL, modelBuilder
+from components.person_e.model.modelBuilder import (
+    SUPPORTED_MODEL,
+    _validate_attention_backend,
+    modelBuilder,
+)
 
 
 def _fake_config() -> SimpleNamespace:
@@ -53,6 +57,24 @@ class _FakeWrapper:
 
 
 class ModelBuilderPPTests(unittest.TestCase):
+    def test_flash_attention_3_fails_fast_when_package_is_absent(self) -> None:
+        with (
+            patch("importlib.util.find_spec", return_value=None),
+            self.assertRaisesRegex(RuntimeError, "flash-attn-3 package"),
+        ):
+            _validate_attention_backend(
+                "flash_attention_3",
+                pp_num_gpus=4,
+            )
+
+    def test_flash_attention_3_rejects_non_bfloat16_dtype(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "BF16 kernels"):
+            _validate_attention_backend(
+                "flash_attention_3",
+                pp_num_gpus=4,
+                torch_dtype=torch.float16,
+            )
+
     def test_pp4_map_matches_original_clee_distribution(self) -> None:
         device_map = modelBuilder._build_manual_pp_device_map(
             config=_fake_config(),

@@ -411,6 +411,14 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--person-e-attention-implementation",
+        choices=("flash_attention_3", "sdpa"),
+        help=(
+            "override Person E attention; production roi_context=500 "
+            "requires flash_attention_3"
+        ),
+    )
+    parser.add_argument(
         "--pass-to-hpc-clee",
         action="store_true",
         help="stop after H and emit an explicit handoff for HPC Person E",
@@ -440,6 +448,7 @@ def main() -> None:
         and (
             args.max_roi_dxitem_inputs_per_forward is not None
             or args.person_e_pp_num_gpus is not None
+            or args.person_e_attention_implementation is not None
         )
     ):
         raise ValueError(
@@ -450,6 +459,7 @@ def main() -> None:
         and (
             args.max_roi_dxitem_inputs_per_forward is not None
             or args.person_e_pp_num_gpus is not None
+            or args.person_e_attention_implementation is not None
         )
     ):
         raise ValueError(
@@ -481,6 +491,9 @@ def main() -> None:
             args.max_roi_dxitem_inputs_per_forward,
             artifacts,
             requested_pp_num_gpus=args.person_e_pp_num_gpus,
+            requested_attention_implementation=(
+                args.person_e_attention_implementation
+            ),
             materialize=executor == "docker" or args.pass_to_hpc_clee,
         )
     )

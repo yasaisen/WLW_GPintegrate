@@ -20,9 +20,15 @@ Evidence selection is fixed to exact one-dimensional two-medoids (`km2_v1`),
 with no Top-K cap and no fallback. It has no configurable threshold policy.
 Threshold bundles are not runtime inputs.
 
-`backend.model.device` is normally `cuda`. `dtype` accepts `bfloat16`,
-`float16`, or `float32`; `attn_implementation` is passed to Transformers and
-defaults to `sdpa`. Production uses `pp_num_gpus=4`: GPU 0 owns the vision
+`backend.model.device` is normally `cuda`. SDPA development runs accept
+`bfloat16`, `float16`, or `float32`; the production
+`attn_implementation=flash_attention_3` path requires `dtype=bfloat16`.
+Production runs
+on Hopper GPUs so the 500-ROI context does not materialize SDPA's quadratic
+attention mask on GPU 0. The Person E image embeds the pinned `flash-attn-3`
+package with inference-only Hopper BF16 forward kernels and fails fast if it
+is absent, the dtype differs, or the visible GPUs are not Hopper.
+Production also uses `pp_num_gpus=4`: GPU 0 owns the vision
 modules and text layers are distributed as `[0, 11, 11, 12]` over GPUs 0-3.
 The loader fails before loading weights unless all four devices are visible;
 it never silently falls back to Transformers' automatic mapping. The

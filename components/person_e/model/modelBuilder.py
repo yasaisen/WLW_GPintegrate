@@ -8,6 +8,8 @@ small, explicit surface.
 
 from __future__ import annotations
 
+import importlib.metadata
+import importlib.util
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ import torch
 
 
 SUPPORTED_MODEL = "medgemma-1.5-4b-it"
+SUPPORTED_ATTENTION = {"sdpa", "flash_attention_3"}
 
 
 def log_print(message: Any) -> None:
@@ -33,6 +36,66 @@ def move_to_device(value: Any, device: torch.device | str) -> Any:
     if isinstance(value, list):
         return [move_to_device(item, device) for item in value]
     return value
+
+
+def _validate_attention_backend(
+    attention: str,
+    *,
+    pp_num_gpus: int | None,
+    torch_dtype: torch.dtype = torch.bfloat16,
+) -> dict[str, Any]:
+    if attention not in SUPPORTED_ATTENTION:
+        raise ValueError(
+            f"Unsupported attention implementation {attention!r}; "
+            f"expected one of {sorted(SUPPORTED_ATTENTION)}"
+        )
+    metadata: dict[str, Any] = {
+        "implementation": attention,
+        "package": None,
+        "package_version": None,
+    }
+    if attention != "flash_attention_3":
+        return metadata
+
+    if torch_dtype != torch.bfloat16:
+        raise RuntimeError(
+            "The Person E flash_attention_3 image contains inference-only "
+            "BF16 kernels; configure backend.model.dtype='bfloat16'"
+        )
+
+    if importlib.util.find_spec("flash_attn_interface") is None:
+        raise RuntimeError(
+            "flash_attention_3 requires the flash-attn-3 package inside "
+            "the Person E image"
+        )
+    try:
+        package_version = importlib.metadata.version("flash-attn-3")
+        import flash_attn_interface  # noqa: F401
+    except (importlib.metadata.PackageNotFoundError, ImportError) as exc:
+        raise RuntimeError(
+            "flash_attention_3 is configured but flash-attn-3 cannot be loaded"
+        ) from exc
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("flash_attention_3 requires visible CUDA devices")
+    requested = pp_num_gpus or torch.cuda.device_count()
+    non_hopper = [
+        index
+        for index in range(requested)
+        if torch.cuda.get_device_capability(index)[0] != 9
+    ]
+    if non_hopper:
+        raise RuntimeError(
+            "flash_attention_3 production inference requires Hopper GPUs; "
+            f"non-Hopper CUDA indices: {non_hopper}"
+        )
+    metadata.update(
+        {
+            "package": "flash-attn-3",
+            "package_version": package_version,
+        }
+    )
+    return metadata
 
 
 class modelBuilder:
@@ -181,7 +244,16 @@ class modelBuilder:
         if bidirectional is not None:
             config.text_config.use_bidirectional_attention = bidirectional
 
-        attention = options.get("attn_implementation") or "sdpa"
+        attention = str(options.get("attn_implementation") or "sdpa")
+        if (
+            attention == "flash_attention_3"
+            and getattr(config.text_config, "attn_logit_softcapping", None)
+            is not None
+        ):
+            raise RuntimeError(
+                "The Person E flash_attention_3 image does not contain "
+                "softcap kernels, but the model config enables attention softcap"
+            )
         device_map: str | dict[str, Any] | None = "auto"
         if pp_num_gpus is not None:
             if isinstance(pp_num_gpus, bool) or not isinstance(pp_num_gpus, int):
@@ -207,6 +279,12 @@ class modelBuilder:
                 )
             else:
                 log_print("[PP] Explicit single-GPU mode uses device_map='auto'")
+        attention_metadata = _validate_attention_backend(
+            attention,
+            pp_num_gpus=pp_num_gpus,
+            torch_dtype=torch_dtype,
+        )
+        log_print(f"[Attention] {attention_metadata}")
 
         processor = AutoProcessor.from_pretrained(model_path)
         tokenizer = processor.tokenizer
@@ -247,6 +325,7 @@ class modelBuilder:
                 else None
             ),
         }
+        model._wlw_attention_metadata = attention_metadata
         # The CLEE path consumes the base model only.  Discarding the wrapper
         # releases lm_head while preserving the vision and text backbones.
         del wrapper

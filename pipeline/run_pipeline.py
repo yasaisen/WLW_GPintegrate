@@ -306,6 +306,7 @@ def _prepare_clee_runtime_config(
     artifacts: Path,
     *,
     requested_pp_num_gpus: int | None = None,
+    requested_attention_implementation: str | None = None,
     materialize: bool,
 ) -> tuple[Path | None, dict[str, Any]]:
     """Resolve Person E's forward limit and PP GPU count and persist them.
@@ -337,6 +338,41 @@ def _prepare_clee_runtime_config(
 
     backend = document.get("backend")
     model = backend.get("model") if isinstance(backend, Mapping) else None
+    configured_attention_implementation = (
+        model.get("attn_implementation") if isinstance(model, Mapping) else None
+    )
+    configured_model_dtype = (
+        model.get("dtype") if isinstance(model, Mapping) else None
+    )
+    effective_attention_implementation = (
+        configured_attention_implementation
+        if requested_attention_implementation is None
+        else requested_attention_implementation
+    )
+    if requested_attention_implementation is not None:
+        if requested_attention_implementation not in {
+            "sdpa",
+            "flash_attention_3",
+        }:
+            raise ValueError(
+                "Unsupported Person E attention implementation: "
+                f"{requested_attention_implementation!r}"
+            )
+        if not isinstance(model, dict):
+            raise ValueError(
+                "--person-e-attention-implementation requires a Person E "
+                "backend.model config"
+            )
+        model["attn_implementation"] = requested_attention_implementation
+    if (
+        isinstance(backend, Mapping)
+        and backend.get("mode") == "native"
+        and effective_attention_implementation == "flash_attention_3"
+        and configured_model_dtype != "bfloat16"
+    ):
+        raise ValueError(
+            "Person E flash_attention_3 requires backend.model.dtype=bfloat16"
+        )
     configured_pp_num_gpus: int | None = None
     if isinstance(model, Mapping) and model.get("pp_num_gpus") is not None:
         raw_pp_num_gpus = model["pp_num_gpus"]
@@ -378,6 +414,15 @@ def _prepare_clee_runtime_config(
         raise ValueError(
             "Person E roi_context=500 requires effective pp_num_gpus=4"
         )
+    if (
+        isinstance(backend, Mapping)
+        and backend.get("mode") == "native"
+        and effective_maximum == 500
+        and effective_attention_implementation != "flash_attention_3"
+    ):
+        raise ValueError(
+            "Person E roi_context=500 requires flash_attention_3"
+        )
 
     runtime_path: Path | None = None
     if materialize:
@@ -401,6 +446,15 @@ def _prepare_clee_runtime_config(
         "effective_pp_num_gpus": effective_pp_num_gpus,
         "pp_num_gpus_source": (
             "config" if requested_pp_num_gpus is None else "cli"
+        ),
+        "configured_attention_implementation": configured_attention_implementation,
+        "effective_attention_implementation": effective_attention_implementation,
+        "configured_model_dtype": configured_model_dtype,
+        "effective_model_dtype": configured_model_dtype,
+        "attention_implementation_source": (
+            "config"
+            if requested_attention_implementation is None
+            else "cli"
         ),
         "effective_config": (
             sibling_logical_path(runtime_path)
@@ -937,6 +991,13 @@ def write_clee_handoff(
         raise ValueError("HPC CLEE handoff requires an effective maximum of 500")
     if int(clee_configuration["effective_pp_num_gpus"]) != 4:
         raise ValueError("HPC CLEE handoff requires pp_num_gpus=4")
+    if (
+        clee_configuration["effective_attention_implementation"]
+        != "flash_attention_3"
+    ):
+        raise ValueError("HPC CLEE handoff requires flash_attention_3")
+    if clee_configuration["effective_model_dtype"] != "bfloat16":
+        raise ValueError("HPC CLEE handoff requires BF16 model kernels")
     path = artifacts / "clee_handoff.json"
     document = {
         "handoff_type": "WLW.PersonE.CLEE",
@@ -1409,6 +1470,14 @@ def main(*, default_executor: str | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--person-e-attention-implementation",
+        choices=("flash_attention_3", "sdpa"),
+        help=(
+            "override Person E attention; production roi_context=500 "
+            "requires flash_attention_3"
+        ),
+    )
+    parser.add_argument(
         "--pass-to-hpc-clee",
         action="store_true",
         help="stop after H and emit an explicit handoff for HPC Person E",
@@ -1438,6 +1507,7 @@ def main(*, default_executor: str | None = None) -> None:
         and (
             args.max_roi_dxitem_inputs_per_forward is not None
             or args.person_e_pp_num_gpus is not None
+            or args.person_e_attention_implementation is not None
         )
     ):
         raise ValueError(
@@ -1450,6 +1520,7 @@ def main(*, default_executor: str | None = None) -> None:
         and (
             args.max_roi_dxitem_inputs_per_forward is not None
             or args.person_e_pp_num_gpus is not None
+            or args.person_e_attention_implementation is not None
         )
     ):
         raise ValueError(
@@ -1477,6 +1548,9 @@ def main(*, default_executor: str | None = None) -> None:
         args.max_roi_dxitem_inputs_per_forward,
         artifacts,
         requested_pp_num_gpus=args.person_e_pp_num_gpus,
+        requested_attention_implementation=(
+            args.person_e_attention_implementation
+        ),
         materialize=executor in {"docker", "sif"} or args.pass_to_hpc_clee,
     )
     if args.pass_to_hpc_clee:

@@ -334,6 +334,17 @@ def main() -> None:
     if (
         isinstance(backend_config, Mapping)
         and backend_config.get("mode") == "native"
+        and isinstance(backend_model_config, Mapping)
+        and backend_model_config.get("attn_implementation")
+        == "flash_attention_3"
+        and backend_model_config.get("dtype") != "bfloat16"
+    ):
+        raise ValueError(
+            "Native CLEE flash_attention_3 requires backend.model.dtype=bfloat16"
+        )
+    if (
+        isinstance(backend_config, Mapping)
+        and backend_config.get("mode") == "native"
         and config.get("max_roi_dxitem_inputs_per_forward") == 500
         and (
             not isinstance(backend_model_config, Mapping)
@@ -341,6 +352,19 @@ def main() -> None:
         )
     ):
         raise ValueError("Native CLEE roi_context=500 requires pp_num_gpus=4")
+    if (
+        isinstance(backend_config, Mapping)
+        and backend_config.get("mode") == "native"
+        and config.get("max_roi_dxitem_inputs_per_forward") == 500
+        and (
+            not isinstance(backend_model_config, Mapping)
+            or backend_model_config.get("attn_implementation")
+            != "flash_attention_3"
+        )
+    ):
+        raise ValueError(
+            "Native CLEE roi_context=500 requires flash_attention_3"
+        )
     _reject_legacy_condition_provenance(h_artifact["payload"])
     case_id = ensure_same_case(d_artifact, h_artifact)
     d_case = single_case(d_artifact)
@@ -378,6 +402,15 @@ def main() -> None:
         "visible_num_gpus": None,
         "text_layers_on_gpu": None,
         "vision_device": None,
+    }
+    attention_backend: dict[str, Any] = {
+        "implementation": (
+            backend_model.get("attn_implementation")
+            if isinstance(backend_model, Mapping)
+            else None
+        ),
+        "package": None,
+        "package_version": None,
     }
 
     if not d_records:
@@ -491,6 +524,19 @@ def main() -> None:
                     "Native CLEE returned inconsistent model-parallel metadata"
                 )
             model_parallelism = reported
+        reported_attention = backend_result.execution_metadata.get(
+            "attention_backend"
+        )
+        if isinstance(reported_attention, Mapping) and reported_attention:
+            reported = dict(reported_attention)
+            if (
+                attention_backend["package_version"] is not None
+                and attention_backend != reported
+            ):
+                raise RuntimeError(
+                    "Native CLEE returned inconsistent attention metadata"
+                )
+            attention_backend = reported
 
         if backend_result.execution_status != "backend_deferred":
             returned_ids = set(backend_result.predictions_by_roi_id)
@@ -565,6 +611,7 @@ def main() -> None:
         "fallback_enabled": False,
         "selection_summaries": selection_summaries,
         "model_parallelism": model_parallelism,
+        "attention_backend": attention_backend,
         "support_policy": (
             "checkpoint_active_label_space"
             if config.get("wlw_supported_dx_items") is None

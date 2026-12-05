@@ -7,7 +7,7 @@
       "embedding_path": "../reference/person_e/checkpoint/DxItem_embeddings_2607231639.pt",
       "device": "cuda",
       "dtype": "bfloat16",
-      "attn_implementation": "sdpa",
+      "attn_implementation": "flash_attention_3",
       "pp_num_gpus": 4,
       "pp_vision_split_index": 0,
       "deep_prefix_debug_log": false

@@ -446,6 +446,9 @@ def run_native_inference(
         parallelism_metadata = dict(
             getattr(model.vlm_model, "_wlw_parallelism_metadata", {})
         )
+        attention_metadata = dict(
+            getattr(model.vlm_model, "_wlw_attention_metadata", {})
+        )
         model.load_shared_prefix(
             str(artifacts.model_checkpoint_path), strict=True, map_location=cfg.device
         )
@@ -568,6 +571,7 @@ def run_native_inference(
             selection_summary=selection_summary,
             execution_metadata={
                 "model_parallelism": parallelism_metadata,
+                "attention_backend": attention_metadata,
             },
         )
     finally:

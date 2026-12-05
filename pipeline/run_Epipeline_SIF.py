@@ -193,6 +193,10 @@ def _validate_handoff(
         raise ValueError("HPC Person E requires max_roi_dxitem_inputs_per_forward=500")
     if configuration.get("effective_pp_num_gpus") != 4:
         raise ValueError("HPC Person E requires pp_num_gpus=4")
+    if configuration.get("effective_attention_implementation") != "flash_attention_3":
+        raise ValueError("HPC Person E requires flash_attention_3")
+    if configuration.get("effective_model_dtype") != "bfloat16":
+        raise ValueError("HPC Person E requires BF16 model kernels")
 
     runtime_config = _relative_path(
         passing_root,
@@ -215,6 +219,15 @@ def _validate_handoff(
     runtime_model = runtime_document.get("backend", {}).get("model", {})
     if not isinstance(runtime_model, Mapping) or runtime_model.get("pp_num_gpus") != 4:
         raise ValueError("CLEE runtime config does not contain the required PP4 setting")
+    if runtime_model.get("attn_implementation") != "flash_attention_3":
+        raise ValueError(
+            "CLEE runtime config does not contain the required "
+            "flash_attention_3 setting"
+        )
+    if runtime_model.get("dtype") != "bfloat16":
+        raise ValueError(
+            "CLEE runtime config does not contain the required BF16 dtype"
+        )
 
     raw_cases = handoff.get("cases")
     if not isinstance(raw_cases, list) or not raw_cases:
@@ -419,6 +432,8 @@ def main() -> None:
                     "data_prefix_path": str(data_prefix_path),
                     "max_roi_dxitem_inputs_per_forward": 500,
                     "pp_num_gpus": 4,
+                    "attention_implementation": "flash_attention_3",
+                    "model_dtype": "bfloat16",
                     "case_ids": [case["case_id"] for case in selected_cases],
                 },
                 ensure_ascii=False,
@@ -466,6 +481,20 @@ def main() -> None:
                     f"Person E output for {case_id!r} does not record the "
                     "expected PP4 layer distribution"
                 )
+            attention = inference.get("attention_backend", {})
+            if attention.get("implementation") != "flash_attention_3":
+                raise ValueError(
+                    f"Person E output for {case_id!r} does not record "
+                    "flash_attention_3"
+                )
+            if "native_completed" in inference.get("execution_statuses", []) and (
+                attention.get("package") != "flash-attn-3"
+                or not attention.get("package_version")
+            ):
+                raise ValueError(
+                    f"Person E output for {case_id!r} does not record the "
+                    "loaded flash-attn-3 package"
+                )
             completed_cases.append(
                 {
                     "case_id": case_id,
@@ -487,6 +516,8 @@ def main() -> None:
         "data_prefix_path": str(data_prefix_path),
         "max_roi_dxitem_inputs_per_forward": 500,
         "pp_num_gpus": 4,
+        "attention_implementation": "flash_attention_3",
+        "model_dtype": "bfloat16",
         "log_path": sibling_logical_path(log_path),
         "log_paths": [*prior_log_paths, sibling_logical_path(log_path)],
         "completed_cases": [*prior_completed_cases, *completed_cases],

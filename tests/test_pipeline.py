@@ -686,6 +686,14 @@ class ContractExamplePipelineTest(unittest.TestCase):
             self.assertEqual("config", default_metadata["source"])
             self.assertEqual(4, default_metadata["effective_pp_num_gpus"])
             self.assertEqual("config", default_metadata["pp_num_gpus_source"])
+            self.assertEqual(
+                "flash_attention_3",
+                default_metadata["effective_attention_implementation"],
+            )
+            self.assertEqual(
+                "bfloat16",
+                default_metadata["effective_model_dtype"],
+            )
 
             override_path, override_metadata = (
                 run_pipeline._prepare_clee_runtime_config(
@@ -693,6 +701,7 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     8,
                     artifacts,
                     requested_pp_num_gpus=1,
+                    requested_attention_implementation="sdpa",
                     materialize=True,
                 )
             )
@@ -704,9 +713,17 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 override_document["max_roi_dxitem_inputs_per_forward"],
             )
             self.assertEqual(1, override_document["backend"]["model"]["pp_num_gpus"])
+            self.assertEqual(
+                "sdpa",
+                override_document["backend"]["model"]["attn_implementation"],
+            )
             self.assertEqual("cli", override_metadata["source"])
             self.assertEqual(1, override_metadata["effective_pp_num_gpus"])
             self.assertEqual("cli", override_metadata["pp_num_gpus_source"])
+            self.assertEqual(
+                "cli",
+                override_metadata["attention_implementation_source"],
+            )
 
             with self.assertRaisesRegex(ValueError, "roi_context=500"):
                 run_pipeline._prepare_clee_runtime_config(
@@ -714,6 +731,14 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     None,
                     artifacts,
                     requested_pp_num_gpus=1,
+                    materialize=True,
+                )
+            with self.assertRaisesRegex(ValueError, "flash_attention_3"):
+                run_pipeline._prepare_clee_runtime_config(
+                    config,
+                    None,
+                    artifacts,
+                    requested_attention_implementation="sdpa",
                     materialize=True,
                 )
 
@@ -859,6 +884,11 @@ class ContractExamplePipelineTest(unittest.TestCase):
                         "text_layers_on_gpu": [0, 11, 11, 12],
                         "vision_device": "cuda:0",
                     },
+                    "attention_backend": {
+                        "implementation": "flash_attention_3",
+                        "package": "flash-attn-3",
+                        "package_version": "3.0.0b1",
+                    },
                 }
                 output.write_text(
                     json.dumps(artifact) + "\n",
@@ -898,6 +928,11 @@ class ContractExamplePipelineTest(unittest.TestCase):
             )
             self.assertEqual(500, e_manifest["max_roi_dxitem_inputs_per_forward"])
             self.assertEqual(4, e_manifest["pp_num_gpus"])
+            self.assertEqual(
+                "flash_attention_3",
+                e_manifest["attention_implementation"],
+            )
+            self.assertEqual("bfloat16", e_manifest["model_dtype"])
             self.assertEqual("case-001", e_manifest["completed_cases"][0]["case_id"])
 
     def test_full_pipeline_passes_d_and_h_without_running_person_e(self) -> None:
@@ -1042,6 +1077,10 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     result.stdout,
                 )
                 self.assertIn("--person-e-pp-num-gpus", result.stdout)
+                self.assertIn(
+                    "--person-e-attention-implementation",
+                    result.stdout,
+                )
 
         e_result = subprocess.run(
             [

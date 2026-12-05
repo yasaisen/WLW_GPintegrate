@@ -152,14 +152,17 @@ Runner 會同步設定 Person B 的 `top_k`、`candidate_k`、`min_chunks`，以
 `required_chunk_count`。實際生效的 config 會保存於該次輸出目錄的 `_runtime_configs/`，並記錄在
 `run_manifest.json`；CE/CDE pipeline 不使用此參數。`--chunk-num 5` 亦為等價寫法。
 
-Person E production config 的正常值是 `max_roi_dxitem_inputs_per_forward=500` 且使用 PP 4 卡，34 個
-text layers 依 `[0, 11, 11, 12]` 分配。本機只有單卡時，必須同時明確降低 context 並切換單卡模式：
+Person E production config 的正常值是 `max_roi_dxitem_inputs_per_forward=500`、
+`flash_attention_3` 且使用四張 Hopper GPU；34 個 text layers 依 `[0, 11, 11, 12]` 分配。
+SDPA 會在長 context 下於 GPU 0 產生二次方大小的 attention mask，因此不是正式 500-ROI
+backend。本機只有單卡時，必須同時明確降低 context 並切換單卡模式：
 
 ```bash
 python pipeline/run_pipeline.py \
   --data-prefix-path /media/yasaisen/NAS8/for_research/datasets \
   --max_roi_dxitem_inputs_per_forward=8 \
-  --person-e-pp-num-gpus=1
+  --person-e-pp-num-gpus=1 \
+  --person-e-attention-implementation=sdpa
 ```
 
 Runner 會把有效 Person E config 保存於 `_runtime_configs/` 並掛載進 container；原始 config 不會被改成
