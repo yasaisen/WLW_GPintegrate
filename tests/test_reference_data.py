@@ -10,6 +10,7 @@ from components.person_a.reference_data import (
     load_visual_template,
 )
 from contracts.paths import REFERENCE_ROOT
+from contracts.histologic_type import ATYPICAL_DUCTAL_HYPERPLASIA
 
 
 PERSON_A_REFERENCE = REFERENCE_ROOT / "person_a/template_ref"
@@ -23,7 +24,10 @@ class ReferenceDataTests(unittest.TestCase):
                 json.dumps(
                     {
                         "Histologic_Type_mappingTable": {
-                            "Custom": {"DxResult": "Target", "typeLevel_idx": 9}
+                            ATYPICAL_DUCTAL_HYPERPLASIA: {
+                                "DxResult": ATYPICAL_DUCTAL_HYPERPLASIA,
+                                "typeLevel_idx": 9,
+                            }
                         }
                     }
                 ),
@@ -33,7 +37,12 @@ class ReferenceDataTests(unittest.TestCase):
                 path, integrity_mode="record_only"
             )
             self.assertEqual(
-                {"Custom": {"DxResult": "Target", "typeLevel_idx": 9}},
+                {
+                    ATYPICAL_DUCTAL_HYPERPLASIA: {
+                        "DxResult": ATYPICAL_DUCTAL_HYPERPLASIA,
+                        "typeLevel_idx": 9,
+                    }
+                },
                 mapping,
             )
             self.assertEqual("mapping.json", provenance["source_name"])

@@ -1,5 +1,6 @@
 {
   "component_version": "person-a/report-decompose:0.10.0",
   "asset_integrity": "enforce",
-  "dx_candidates_path": "../reference/person_a/template_ref/DxStructuredCandidates_integrated.json"
+  "dx_candidates_path": "../reference/person_a/template_ref/DxStructuredCandidates_integrated.json",
+  "histologic_report_mapping_path": "../reference/person_a/template_ref/Histologic_Type_mappingTable.json"
 }

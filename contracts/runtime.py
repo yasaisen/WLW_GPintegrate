@@ -13,6 +13,10 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Iterable
 
+from contracts.histologic_type import (
+    canonicalize_label_text,
+    require_canonical_histologic_type,
+)
 from contracts.paths import resolve_component_config_path, resolve_run_path
 
 
@@ -201,7 +205,83 @@ def validate_artifact(artifact: dict[str, Any], expected_contract: str | None = 
         raise ContractError(f"$: unknown contract {contract!r}") from exc
     schema = json.loads((SCHEMA_DIR / schema_file).read_text(encoding="utf-8"))
     _validate(artifact, schema, root_schema=schema)
+    _validate_histologic_type_semantics(artifact)
     _validate_selection_semantics(artifact)
+
+
+def _validate_histologic_type_semantics(artifact: dict[str, Any]) -> None:
+    """Reject non-canonical Histologic Type values in internal artifacts."""
+
+    payload = artifact.get("payload", {})
+    cases = payload.get("case_list")
+    if not isinstance(cases, list):
+        return
+
+    for case_index, case in enumerate(cases):
+        structured_report = case.get("structured_report", {})
+        records = structured_report.get("DxItems", {})
+        histologic = records.get("Histologic_Type")
+        if isinstance(histologic, dict):
+            try:
+                require_canonical_histologic_type(
+                    histologic.get("DxResultCls"),
+                    context=(
+                        f"$.payload.case_list[{case_index}].structured_report."
+                        "DxItems.Histologic_Type.DxResultCls"
+                    ),
+                )
+            except ValueError as exc:
+                raise ContractError(str(exc)) from exc
+
+            for text_field in ("DxResultTxt", "DxResultRawTxt"):
+                text_value = histologic.get(text_field)
+                if canonicalize_label_text(text_value) != text_value:
+                    raise ContractError(
+                        f"$.payload.case_list[{case_index}].structured_report."
+                        f"DxItems.Histologic_Type.{text_field} records a legacy "
+                        "Histologic Type label"
+                    )
+
+            for query_index, query in enumerate(
+                histologic.get("visualAttrQueries", [])
+            ):
+                criteria = query.get("diagnosticCriteria")
+                if not isinstance(criteria, dict):
+                    continue
+                if criteria.get("DxItem") != "Histologic_Type":
+                    continue
+                try:
+                    require_canonical_histologic_type(
+                        criteria.get("DxResult"),
+                        context=(
+                            f"$.payload.case_list[{case_index}].structured_report."
+                            "DxItems.Histologic_Type.visualAttrQueries"
+                            f"[{query_index}].diagnosticCriteria.DxResult"
+                        ),
+                    )
+                except ValueError as exc:
+                    raise ContractError(str(exc)) from exc
+
+        for block_index, block in enumerate(case.get("tissue_blocks", [])):
+            for stain_index, stain in enumerate(block.get("stains", [])):
+                for roi_index, roi in enumerate(stain.get("roi_list", [])):
+                    dx_pair = roi.get("DxPair")
+                    if (
+                        not isinstance(dx_pair, dict)
+                        or "Histologic_Type" not in dx_pair
+                    ):
+                        continue
+                    try:
+                        require_canonical_histologic_type(
+                            dx_pair["Histologic_Type"],
+                            context=(
+                                f"$.payload.case_list[{case_index}].tissue_blocks"
+                                f"[{block_index}].stains[{stain_index}].roi_list"
+                                f"[{roi_index}].DxPair.Histologic_Type"
+                            ),
+                        )
+                    except ValueError as exc:
+                        raise ContractError(str(exc)) from exc
 
 
 def validate_case_list_input(document: Any, *, single_case: bool = False) -> None:

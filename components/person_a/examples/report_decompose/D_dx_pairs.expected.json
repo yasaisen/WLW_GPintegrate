@@ -28,11 +28,12 @@
             "block_id": "A",
             "stains": [
               {
-                "stain_id": "person-a-example-he",
+                "stain_id": "stain-000001",
                 "stain_type": "HE",
                 "filename": "not-opened.svs",
                 "filepath": "/example/not-opened.svs",
                 "memo": "Synthetic path; example mode never opens it.",
+                "original_stain_id": "person-a-example-he",
                 "roi_num": 0,
                 "roi_list": []
               }

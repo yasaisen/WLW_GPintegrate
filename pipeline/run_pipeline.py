@@ -32,6 +32,10 @@ from contracts.paths import (
     resolve_run_path,
     sibling_logical_path,
 )
+from contracts.histologic_type import (
+    canonicalize_histologic_type,
+    canonicalize_label_text,
+)
 from contracts.metadata import iter_stains
 from contracts.runtime import (
     load_case_list_input,
@@ -116,7 +120,6 @@ STRUCTURED_REPORT_PRODUCER = "pipeline/structured-report-adapter:1.0.0"
 STRUCTURED_REPORT_RAW_TEXT_PLACEHOLDER = (
     "Structured report supplied; raw report unavailable."
 )
-PARENTHETICAL_ABBREVIATION = re.compile(r"\(([A-Za-z][A-Za-z0-9_-]*)\)\s*$")
 SKIPPABLE_CASE_ERROR_MARKERS = {
     "interest_pattern": (
         ("torch.OutOfMemoryError:", "torch.OutOfMemoryError"),
@@ -135,14 +138,16 @@ def _case_directory_name(case_id: str) -> str:
     return safe
 
 
-def _abbreviate_dx_result(value: object, *, context: str) -> str:
-    """Return a trailing parenthetical abbreviation, or an existing class."""
+def _canonicalize_input_dx_result(
+    dx_item: str, value: object, *, context: str
+) -> str:
+    """Normalize an external class while preserving non-histologic values."""
 
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{context} must be a non-empty string")
-    result = value.strip()
-    match = PARENTHETICAL_ABBREVIATION.search(result)
-    return match.group(1) if match else result
+    if dx_item == "Histologic_Type":
+        return canonicalize_histologic_type(value, context=context)
+    return value.strip()
 
 
 def _load_structured_case_list_input(path: Path) -> dict:
@@ -192,10 +197,18 @@ def _load_structured_case_list_input(path: Path) -> dict:
                 raise ValueError(
                     f"Case {case_id!r} DxItem {dx_item!r} must be an object"
                 )
-            _abbreviate_dx_result(
+            record["DxResultCls"] = _canonicalize_input_dx_result(
+                dx_item,
                 record.get("DxResultCls"),
                 context=f"Case {case_id!r} DxItem {dx_item!r} DxResultCls",
             )
+            if dx_item == "Histologic_Type":
+                for text_field in ("DxResultTxt", "DxResultRawTxt"):
+                    if text_field in record:
+                        record[text_field] = canonicalize_label_text(
+                            record[text_field]
+                        )
+                record.pop("raw_DxResultCls", None)
         if canonical_case.get("report_raw_content") == "":
             canonical_case["report_raw_content"] = (
                 STRUCTURED_REPORT_RAW_TEXT_PLACEHOLDER
@@ -1066,11 +1079,16 @@ def _build_structured_report_artifact(
     source_records = source_report["DxItems"]
     for index, dx_item in enumerate(materialized_source["DxItem_list"], start=1):
         source_record = source_records[dx_item]
-        raw_result = source_record["DxResultCls"].strip()
-        result = _abbreviate_dx_result(
-            raw_result,
+        result = _canonicalize_input_dx_result(
+            dx_item,
+            source_record.get("DxResultCls"),
             context=f"Case {case_id!r} DxItem {dx_item!r} DxResultCls",
         )
+        result_text = source_record.get("DxResultTxt", result)
+        raw_result_text = source_record.get("DxResultRawTxt")
+        if dx_item == "Histologic_Type":
+            result_text = canonicalize_label_text(result_text)
+            raw_result_text = canonicalize_label_text(raw_result_text)
         reference_wsi = _reference_wsi_ids(source_record, case)
         reference_block = source_record.get("referenceBlock")
         if "referenceBlock" not in source_record:
@@ -1084,8 +1102,8 @@ def _build_structured_report_artifact(
                 "source_report_id", f"{case_id}-structured-report"
             ),
             "DxResultCls": result,
-            "DxResultTxt": source_record.get("DxResultTxt", raw_result),
-            "DxResultRawTxt": source_record.get("DxResultRawTxt"),
+            "DxResultTxt": result_text,
+            "DxResultRawTxt": raw_result_text,
             "referenceBlock": reference_block,
             "referenceType": deepcopy(source_record.get("referenceType", [])),
             "referenceWSI": reference_wsi,
@@ -1095,8 +1113,6 @@ def _build_structured_report_artifact(
             "optionTypes": source_record.get("optionTypes", "provided"),
             "has_numericalData": source_record.get("has_numericalData", False),
         }
-        if result != raw_result:
-            record["raw_DxResultCls"] = raw_result
         records[dx_item] = record
 
     case["structured_report"] = {
@@ -1121,9 +1137,7 @@ def _build_structured_report_artifact(
             "reference_versions": {
                 "structured_report_input": {
                     "source_path": sibling_logical_path(case_list_path),
-                    "result_class_normalization": (
-                        "trailing_parenthetical_abbreviation"
-                    ),
+                    "result_class_normalization": "canonical_histologic_type",
                 }
             },
             "case_list": [case],

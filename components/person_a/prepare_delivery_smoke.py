@@ -1,4 +1,4 @@
-"""Prepare a model smoke input using condition-free ADH evidence.
+"""Prepare a model smoke input using canonical ADH-class evidence.
 
 The public fixture remains synthetic. Restricted reference text is written only
 under run/, never copied into the repository or Docker image. This is an
@@ -50,7 +50,10 @@ def main() -> None:
     output = resolve_run_path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
-    print("Prepared schema-valid smoke F with five condition-free ADH chunks")
+    print(
+        "Prepared schema-valid smoke F with five "
+        "Atypical Ductal Hyperplasia(ADH) chunks"
+    )
 
 
 if __name__ == "__main__":

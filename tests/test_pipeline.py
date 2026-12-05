@@ -1192,11 +1192,10 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 dx_record = d_artifact["payload"]["case_list"][0][
                     "structured_report"
                 ]["DxItems"]["Example_Diagnostic_Item"]
-                self.assertEqual("PD", dx_record["DxResultCls"])
                 self.assertEqual(
-                    "Provided diagnosis (PD)",
-                    dx_record["raw_DxResultCls"],
+                    "Provided diagnosis (PD)", dx_record["DxResultCls"]
                 )
+                self.assertNotIn("raw_DxResultCls", dx_record)
                 self.assertTrue((case_directory / expected_output).is_file())
 
                 materialized_input = json.loads(

@@ -15,6 +15,14 @@ from components.person_b.knowledge_retrieval import (
     build_dense_artifact,
 )
 from components.person_b.prepare_literature import build_literature_artifact_from_rag_database
+from contracts.histologic_type import (
+    ATYPICAL_DUCTAL_HYPERPLASIA,
+    DUCTAL_CARCINOMA_IN_SITU,
+    FLAT_EPITHELIAL_ATYPIA,
+    INVASIVE_CARCINOMA,
+    OTHERS,
+    USUAL_DUCTAL_HYPERPLASIA,
+)
 from contracts.runtime import validate_artifact
 
 try:
@@ -25,11 +33,11 @@ except ImportError:  # dense mode is optional; mode=example stays stdlib-only
     HAS_NUMPY = False
 
 DISEASES = {
-    "UDH": "Usual ductal hyperplasia",
-    "ADH": "Atypical ductal hyperplasia",
-    "DCIS": "Ductal carcinoma in situ",
-    "FEA": "Columnar cell lesions, including flat epithelial atypia",
-    "IC": "Invasive breast carcinoma of no special type",
+    USUAL_DUCTAL_HYPERPLASIA: "Usual ductal hyperplasia",
+    ATYPICAL_DUCTAL_HYPERPLASIA: "Atypical ductal hyperplasia",
+    DUCTAL_CARCINOMA_IN_SITU: "Ductal carcinoma in situ",
+    FLAT_EPITHELIAL_ATYPIA: "Columnar cell lesions, including flat epithelial atypia",
+    INVASIVE_CARCINOMA: "Invasive breast carcinoma of no special type",
 }
 SECTIONS = [
     "Histopathology",
@@ -50,8 +58,8 @@ CONFIG = {
         "candidate_k": 5,
         "min_chunks": 5,
         "queries": {
-            "UDH": "the Histopathology, Cytology, and Essential diagnostic criteria of Usual Ductal Hyperplasia (UDH)",
-            "IC": "the Histopathology, Cytology, and Essential diagnostic criteria of Invasive breast carcinoma of no special type (IBC-NST)",
+            USUAL_DUCTAL_HYPERPLASIA: "the Histopathology, Cytology, and Essential diagnostic criteria of Usual Ductal Hyperplasia (UDH)",
+            INVASIVE_CARCINOMA: "the Histopathology, Cytology, and Essential diagnostic criteria of Invasive breast carcinoma of no special type (IBC-NST)",
         },
     },
 }
@@ -185,7 +193,7 @@ class DenseRetrievalTests(_Base):
         self.assertEqual(len(DISEASES) * len(SECTIONS), len(self.candidates))
 
     def test_f_is_valid_for_the_central_schema(self) -> None:
-        artifact = self._artifact("IC")
+        artifact = self._artifact(INVASIVE_CARCINOMA)
         validate_artifact(artifact, "F.Chunks")
         kb = artifact["payload"]["knowledge_base"]
         self.assertEqual("dense", kb["retrieval_mode"])
@@ -195,7 +203,7 @@ class DenseRetrievalTests(_Base):
         self.assertEqual(self.model_sha, kb["embedding_model_sha256"])
 
     def test_f_satisfies_what_person_a_requires(self) -> None:
-        chunks = self._artifact("IC")["payload"]["chunks"]
+        chunks = self._artifact(INVASIVE_CARCINOMA)["payload"]["chunks"]
         # Only Histologic_Type is retrieved, with the five configured chunks.
         self.assertEqual(5, len(chunks))
         self.assertEqual({"case-x-dx-001"}, {c["dx_pair_id"] for c in chunks})
@@ -210,44 +218,46 @@ class DenseRetrievalTests(_Base):
         self.assertTrue(all(c["text"].strip().casefold() != "none" for c in chunks))
 
     def test_query_targets_the_mapped_disease(self) -> None:
-        for cls in ("IC", "UDH"):
+        for cls in (INVASIVE_CARCINOMA, USUAL_DUCTAL_HYPERPLASIA):
             chunks = self._artifact(cls)["payload"]["chunks"]
             self.assertEqual(DISEASES[cls], chunks[0]["literature_title"])
 
     def test_unmapped_class_yields_no_chunks(self) -> None:
         with redirect_stderr(io.StringIO()) as captured:
-            artifact = self._artifact("AMBIGUOUS")
+            artifact = self._artifact(OTHERS)
         self.assertEqual([], artifact["payload"]["chunks"])
         self.assertIn("no retrieval query", captured.getvalue())
         validate_artifact(artifact, "F.Chunks")
 
     def test_too_few_sections_is_an_error_not_padding(self) -> None:
-        literature = _literature({"IC": DISEASES["IC"]})
+        literature = _literature(
+            {INVASIVE_CARCINOMA: DISEASES[INVASIVE_CARCINOMA]}
+        )
         item = literature["payload"]["literature_list"][1]
         item["sections"] = item["sections"][:2]
         candidates = _section_candidates(literature)
         kb = Path(self.tmp.name) / "kb-small"
         self._build(kb, literature, candidates)
         with self.assertRaisesRegex(ValueError, "required"):
-            self._artifact("IC", literature=literature, kb=kb)
+            self._artifact(INVASIVE_CARCINOMA, literature=literature, kb=kb)
 
     def test_top_k_below_min_chunks_is_rejected(self) -> None:
         config = copy.deepcopy(CONFIG)
         config["retrieval"].update(top_k=2, candidate_k=2)
         with self.assertRaises(ValueError):
-            self._artifact("IC", config=config)
+            self._artifact(INVASIVE_CARCINOMA, config=config)
 
     def test_candidate_k_below_top_k_is_rejected(self) -> None:
         config = copy.deepcopy(CONFIG)
         config["retrieval"]["candidate_k"] = 2
         with self.assertRaises(ValueError):
-            self._artifact("IC", config=config)
+            self._artifact(INVASIVE_CARCINOMA, config=config)
 
     def test_overlong_query_is_an_error_not_a_truncation(self) -> None:
         config = copy.deepcopy(CONFIG)
         config["embedding"]["query_max_tokens"] = 3
         with self.assertRaisesRegex(dense.KnowledgeBaseError, "query_max_tokens"):
-            self._artifact("IC", config=config)
+            self._artifact(INVASIVE_CARCINOMA, config=config)
 
 
 @unittest.skipUnless(HAS_NUMPY, "dense mode needs numpy")

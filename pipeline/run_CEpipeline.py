@@ -23,7 +23,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from components.person_a.reference_data import load_histologic_mapping
 from contracts.metadata import ensure_same_case, single_case
 from contracts.paths import (
     RUN_ROOT,
@@ -51,9 +50,6 @@ PROFILES = {
     for profile in full_pipeline.PROFILES
 }
 
-HISTOLOGIC_MAPPING_PATH = (
-    "../reference/person_a/template_ref/Histologic_Type_mappingTable.json"
-)
 BRIDGE_PRODUCER = "pipeline/ce-direct-bridge:1.0.0"
 BRIDGE_REASON_SELECTED = "ce_direct_visual_attributes_bypassed"
 BRIDGE_REASON_NONREFERENCE = "stain_not_in_reference_wsi"
@@ -122,41 +118,6 @@ def _stain_ids(case: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _normalize_clee_results(
-    records: dict[str, dict[str, Any]],
-    histologic_mapping: Mapping[str, Mapping[str, Any]],
-) -> list[dict[str, str]]:
-    """Map Person A's histologic abbreviations to checkpoint label strings."""
-
-    normalizations: list[dict[str, str]] = []
-    record = records.get("Histologic_Type")
-    if record is None:
-        return normalizations
-    source_result = record.get("DxResultCls")
-    if not isinstance(source_result, str):
-        return normalizations
-    mapping_entry = histologic_mapping.get(source_result)
-    if not isinstance(mapping_entry, Mapping):
-        return normalizations
-    target_result = mapping_entry.get("DxResult")
-    if not isinstance(target_result, str) or not target_result:
-        raise ValueError(
-            f"Histologic mapping for {source_result!r} has no usable DxResult"
-        )
-    if target_result == source_result:
-        return normalizations
-    record["DxResultCls"] = target_result
-    normalizations.append(
-        {
-            "DxItem": "Histologic_Type",
-            "dx_pair_id": str(record["dx_pair_id"]),
-            "source_DxResultCls": source_result,
-            "clee_DxResultCls": target_result,
-        }
-    )
-    return normalizations
-
-
 def _bridge_event(
     *,
     status: str,
@@ -183,9 +144,6 @@ def _bridge_event(
 def build_ce_bridge_artifact(
     d_artifact: dict[str, Any],
     e_artifact: dict[str, Any],
-    *,
-    histologic_mapping: Mapping[str, Mapping[str, Any]],
-    mapping_provenance: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     """Build a contract-compatible H without visual-attribute processing."""
 
@@ -228,7 +186,6 @@ def build_ce_bridge_artifact(
                 f"{DxItem} referenceWSI names unknown stains: {sorted(unknown)}"
             )
 
-    normalizations = _normalize_clee_results(records, histologic_mapping)
     seen_roi_ids: set[str] = set()
     selected_event_count = 0
     skipped_event_count = 0
@@ -302,12 +259,6 @@ def build_ce_bridge_artifact(
             "visual_attribute_matching": False,
             "eligibility_policy": "all_rois_on_dx_pair_reference_wsi",
             "empty_reference_wsi_policy": "all_person_c_rois",
-            "histologic_mapping": (
-                deepcopy(dict(mapping_provenance))
-                if mapping_provenance is not None
-                else {"loaded": False}
-            ),
-            "DxResultCls_normalizations": normalizations,
             "roi_count": len(seen_roi_ids),
             "selected_event_count": selected_event_count,
             "skipped_event_count": skipped_event_count,
@@ -471,14 +422,6 @@ def main() -> None:
     interest_pattern_settings = full_pipeline._load_interest_pattern_settings(
         configs["interest_pattern"]
     )
-    if args.profile == "production":
-        histologic_mapping, mapping_provenance = load_histologic_mapping(
-            HISTOLOGIC_MAPPING_PATH,
-            integrity_mode="enforce",
-        )
-    else:
-        histologic_mapping, mapping_provenance = {}, None
-
     case_list_path = resolve_run_path(args.case_list)
     data_prefix_path = full_pipeline._resolve_data_prefix_path(
         args.data_prefix_path
@@ -715,8 +658,6 @@ def main() -> None:
             h_artifact = build_ce_bridge_artifact(
                 _read_artifact(d_path, "D.DxPairs"),
                 _read_artifact(e_path, "E.ROIs"),
-                histologic_mapping=histologic_mapping,
-                mapping_provenance=mapping_provenance,
             )
             write_artifact(h_artifact, h_path, "H.MatchedROIs")
             bridge_record = {

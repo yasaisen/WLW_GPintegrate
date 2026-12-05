@@ -20,11 +20,11 @@
     "candidate_k": 3,
     "min_chunks": 3,
     "queries": {
-      "UDH": "the Histopathology, Cytology, and Essential diagnostic criteria of Usual Ductal Hyperplasia (UDH)",
-      "ADH": "the Histopathology, Cytology, and Essential diagnostic criteria of Atypical ductal hyperplasia (ADH)",
-      "DCIS": "the Histopathology, Cytology, and Essential diagnostic criteria of Ductal carcinoma in situ (DCIS)",
-      "FEA": "the Histopathology, Cytology, and Essential diagnostic criteria of Flat epithelial atypia (FEA)",
-      "IC": "the Histopathology, Cytology, and Essential diagnostic criteria of Invasive breast carcinoma of no special type (IBC-NST)"
+      "Usual Ductal Hyperplasia(UDH)": "the Histopathology, Cytology, and Essential diagnostic criteria of Usual Ductal Hyperplasia (UDH)",
+      "Atypical Ductal Hyperplasia(ADH)": "the Histopathology, Cytology, and Essential diagnostic criteria of Atypical ductal hyperplasia (ADH)",
+      "Ductal Carcinoma in Situ(DCIS)": "the Histopathology, Cytology, and Essential diagnostic criteria of Ductal carcinoma in situ (DCIS)",
+      "Flat Epithelial Atypia(FEA)": "the Histopathology, Cytology, and Essential diagnostic criteria of Flat epithelial atypia (FEA)",
+      "Invasive Carcinoma(IC)": "the Histopathology, Cytology, and Essential diagnostic criteria of Invasive breast carcinoma of no special type (IBC-NST)"
     }
   }
 }

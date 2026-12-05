@@ -11,7 +11,12 @@ from pathlib import Path
 
 from components.person_a.query_generation import build_example_artifact
 from components.person_a.report_decompose import build_artifact
-from contracts.runtime import ContractError, validate_artifact, validate_case_list_input
+from contracts.runtime import (
+    ContractError,
+    normalize_case_list_input,
+    validate_artifact,
+    validate_case_list_input,
+)
 from contracts.paths import RUN_ROOT
 
 
@@ -42,7 +47,9 @@ class PersonAExampleTests(unittest.TestCase):
 
     def test_report_decompose_canonical_example(self) -> None:
         directory = ROOT / "examples/report_decompose"
-        source = _json(directory / "case_list.valid.json")
+        source = normalize_case_list_input(
+            _json(directory / "case_list.valid.json")
+        )
         config = _json(EXAMPLE_CONFIG)
         expected = _json(directory / "D_dx_pairs.expected.json")
         validate_case_list_input(source, single_case=True)

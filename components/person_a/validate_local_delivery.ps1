@@ -145,7 +145,7 @@ for filename, contract, key in [('D.rule.json','D.DxPairs','report_decomposer'),
     if contract=='D.DxPairs':
         assert provenance['model_used'] is False
         assert provenance['algorithm']=='lab19-rule-based-v4.0'
-        assert item['DxResultCls']=='ADH', 'Rule decomposer must extract the explicit synthetic diagnosis'
+        assert item['DxResultCls']=='Atypical Ductal Hyperplasia(ADH)', 'Rule decomposer must extract the explicit synthetic diagnosis'
     else:
         integrity=provenance.get('model_integrity',provenance)
         assert integrity['integrity_verified'] is True

@@ -22,8 +22,11 @@ command-line order.
 - VGHTC and CGMH: use the complete deterministic rule parser ported from
   `lab_19/metadata/analysis/report_decomposer.py`; Report Decompose never calls
   MedGemma or another language model.
-- Normalize Histologic Type to `UDH`, `FEA`, `ADH`, `DCIS`, `IC`, `OTHER`, or
-  `AMBIGUOUS`; keep other diagnostic items as free text.
+- Normalize Histologic Type to `Normal(N)`, `Pathological Benign(PB)`,
+  `Usual Ductal Hyperplasia(UDH)`, `Flat Epithelial Atypia(FEA)`,
+  `Atypical Ductal Hyperplasia(ADH)`, `Ductal Carcinoma in Situ(DCIS)`,
+  `Invasive Carcinoma(IC)`, or `Others(O)`; keep other diagnostic items as
+  free text.
 - Preserve case, block, stain, WSI identity, and WSI filepath in D.
 - Generate G from D and Person B's F chunks using Gemma plus the mounted
   soft-prompt checkpoint. The inference template contains no subtype conditions;

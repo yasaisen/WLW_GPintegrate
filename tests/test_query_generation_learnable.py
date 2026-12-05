@@ -14,6 +14,7 @@ from components.person_a.learnable_query_generator import (
 )
 from components.person_a.query_generation import generate_artifact
 from contracts.metadata import dx_items
+from contracts.histologic_type import ATYPICAL_DUCTAL_HYPERPLASIA
 from contracts.paths import REFERENCE_ROOT
 from contracts.runtime import validate_artifact
 
@@ -87,7 +88,7 @@ def _d_artifact() -> dict:
                             "Histologic_Type": {
                                 "dx_pair_id": "case-001-dx-001",
                                 "source_report_id": "report-001",
-                                "DxResultCls": "ADH",
+                                "DxResultCls": ATYPICAL_DUCTAL_HYPERPLASIA,
                                 "DxResultTxt": "Atypical ductal hyperplasia",
                                 "DxResultRawTxt": "Focal atypical ductal hyperplasia",
                                 "referenceBlock": None,
@@ -134,7 +135,7 @@ def _f_artifact(count: int = 5) -> dict:
                 "section_id": f"section-{index + 1:03d}",
                 "source_idx": 0,
                 "section_idx": index,
-                "title_list": ["Breast", "ADH", None, None],
+                "title_list": ["Breast", "Atypical ductal hyperplasia", None, None],
                 "literature_title": "Deidentified reference",
                 "section_title": "Histopathology",
                 "source_href": None,
@@ -175,8 +176,8 @@ def _write_references(root: Path) -> dict:
     }
     mapping = {
         "Histologic_Type_mappingTable": {
-            "ADH": {
-                "DxResult": "Atypical ductal hyperplasia",
+            ATYPICAL_DUCTAL_HYPERPLASIA: {
+                "DxResult": ATYPICAL_DUCTAL_HYPERPLASIA,
                 "typeLevel_idx": 0,
             }
         }
@@ -338,7 +339,7 @@ class LearnableQueryGenerationTest(unittest.TestCase):
         self.assertEqual(
             [
                 "Focal atypical ductal hyperplasia",
-                "Atypical ductal hyperplasia",
+                ATYPICAL_DUCTAL_HYPERPLASIA,
             ],
             [call[0] for call in generator.calls],
         )

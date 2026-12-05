@@ -110,8 +110,12 @@ Retrieval parameters (all in config, none hard-coded): `retrieval.dx_items` (onl
 
 ## Retrieval behaviour
 
-- The query is chosen by `DxResultCls` (`UDH`, `ADH`, `DCIS`, `FEA`, `IC`), not by the report text.
-  `OTHER`/`AMBIGUOUS` (and cases without a Histologic_Type) get no chunks; Person A marks them
+- The query is chosen by the canonical `DxResultCls` (`Usual Ductal Hyperplasia(UDH)`,
+  `Atypical Ductal Hyperplasia(ADH)`, `Ductal Carcinoma in Situ(DCIS)`,
+  `Flat Epithelial Atypia(FEA)`, or `Invasive Carcinoma(IC)`), not by the report text.
+  Classes without a configured query, including `Normal(N)`,
+  `Pathological Benign(PB)`, and `Others(O)` (and cases without a
+  Histologic_Type), get no chunks; Person A marks them
   unmapped and does not read F for them.
 - Chunks are ordered best first and `retrieval_rank` is 1..`top_k`; ties keep corpus order.
 - Person A reads **exactly three** chunks per mapped Histologic_Type in F order by default, so
@@ -179,8 +183,9 @@ ranks and `dense_score` to 6 decimals; the whole run, including model digest che
   reads came from the queried disease. DCIS got 3 of 5: its query also retrieves
   "Carcinoma in situ" and "Papillary ductal carcinoma in situ". This is a small, unlabelled check,
   not an evaluation.
-- **`IC` means IBC-NST.** The query follows Person A's class, not the report wording, so a report
-  of invasive lobular carcinoma that Person A classified as `IC` is answered with IBC-NST sections.
+- **`Invasive Carcinoma(IC)` uses the IBC-NST query.** The query follows Person A's class, not the
+  report wording, so a report of invasive lobular carcinoma classified as
+  `Invasive Carcinoma(IC)` is answered with IBC-NST sections.
 - **Only dense retrieval.** There is no sparse or hybrid mode.
 - **Not measured:** peak VRAM and RAM, and the split of the roughly 100 s container run between
   model digest check, model load and search (the 1.3 GB model is hashed on every run). Known build

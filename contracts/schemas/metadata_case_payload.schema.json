@@ -438,7 +438,6 @@
         "DxResultCls": {"type": ["string", "array"]},
         "DxResultTxt": {"type": "string"},
         "DxResultRawTxt": {"$ref": "#/$defs/nullableString"},
-        "raw_DxResultCls": {"$ref": "#/$defs/nullableString"},
         "referenceBlock": {"type": ["array", "null"], "items": {"type": "string"}},
         "referenceType": {"$ref": "#/$defs/stringList"},
         "referenceWSI": {"$ref": "#/$defs/stringList"},

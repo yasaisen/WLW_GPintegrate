@@ -2,13 +2,13 @@ schema_version: 1
 owner: person_a
 assets:
   - name: diagnostic-candidates
-    revision: seven-class-histologic-type-2026-09
-    sha256: 4a22ec33327691098ed25835962f8fde92a4e96ac6864f554ac76f28a2285d3d
+    revision: canonical-histologic-type-2026-12
+    sha256: 06c3b52bd7932ae4c41d6763edfa7144d3456a922f81a33f36d6649322b92649
     license: internal-research-use
     expected_mount_path: /reference/person_a/template_ref/DxStructuredCandidates_integrated.json
   - name: histologic-type-mapping
-    revision: inference-mapping-2026-11
-    sha256: 11e8763eba23e5b7c0b976e8d0ea49e24a136d5709601632633feb7a05c00e1a
+    revision: canonical-inference-and-report-mapping-2026-12
+    sha256: f338d2296e29cc0dbf0736acb85401aa36dba1c9555e975e011403d493e3a815
     license: internal-research-use
     expected_mount_path: /reference/person_a/template_ref/Histologic_Type_mappingTable.json
   - name: visual-attribute-template

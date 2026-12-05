@@ -3,7 +3,18 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+from components.person_a.reference_data import load_report_histologic_mapping
 from components.person_a.report_decompose import _wlw_histologic_class, build_artifact
+from contracts.histologic_type import (
+    ATYPICAL_DUCTAL_HYPERPLASIA,
+    DUCTAL_CARCINOMA_IN_SITU,
+    FLAT_EPITHELIAL_ATYPIA,
+    INVASIVE_CARCINOMA,
+    NORMAL,
+    OTHERS,
+    PATHOLOGICAL_BENIGN,
+    USUAL_DUCTAL_HYPERPLASIA,
+)
 from contracts.paths import REFERENCE_ROOT
 from contracts.runtime import validate_artifact, validate_case_list_input
 
@@ -64,24 +75,34 @@ def _config() -> dict:
             REFERENCE_ROOT
             / "person_a/template_ref/DxStructuredCandidates_integrated.json"
         ),
+        "histologic_report_mapping_path": str(
+            REFERENCE_ROOT
+            / "person_a/template_ref/Histologic_Type_mappingTable.json"
+        ),
     }
 
 
 class RuleReportDecomposerTests(unittest.TestCase):
     def test_lab19_histologic_results_map_to_wlw_output_classes(self) -> None:
         expected = {
-            "Usual ductal hyperplasia": "UDH",
-            "Columnar cell lesions, including flat epithelial atypia": "FEA",
-            "Atypical ductal hyperplasia": "ADH",
-            "Ductal carcinoma in situ": "DCIS",
-            "Invasive breast carcinoma of no special type": "IC",
-            "Fibroadenoma": "OTHER",
-            "Carcinoma, NOS": "AMBIGUOUS",
+            "Usual ductal hyperplasia": USUAL_DUCTAL_HYPERPLASIA,
+            "Columnar cell lesions, including flat epithelial atypia": FLAT_EPITHELIAL_ATYPIA,
+            "Atypical ductal hyperplasia": ATYPICAL_DUCTAL_HYPERPLASIA,
+            "Ductal carcinoma in situ": DUCTAL_CARCINOMA_IN_SITU,
+            "Invasive breast carcinoma of no special type": INVASIVE_CARCINOMA,
+            "Sclerosing adenosis": PATHOLOGICAL_BENIGN,
+            "Negative for malignancy": NORMAL,
+            "Fibroadenoma": OTHERS,
+            "Carcinoma, NOS": OTHERS,
         }
+        report_mapping, _ = load_report_histologic_mapping(
+            _config()["histologic_report_mapping_path"]
+        )
         for lab19_result, output_class in expected.items():
             with self.subTest(lab19_result=lab19_result):
                 self.assertEqual(
-                    output_class, _wlw_histologic_class(lab19_result)
+                    output_class,
+                    _wlw_histologic_class(lab19_result, report_mapping),
                 )
 
     def _build(self, source: dict) -> dict:
@@ -123,7 +144,10 @@ class RuleReportDecomposerTests(unittest.TestCase):
         self.assertEqual(
             ["core needle biopsy"], case["structured_report"]["reportSubTypes"]
         )
-        self.assertEqual("IC", records["Histologic_Type"]["DxResultCls"])
+        self.assertEqual(
+            INVASIVE_CARCINOMA,
+            records["Histologic_Type"]["DxResultCls"],
+        )
         self.assertEqual("Grade II", records["Histologic_Grade"]["DxResultCls"])
         self.assertEqual("Positive", records["ER_status"]["DxResultCls"])
         self.assertEqual(["A"], records["Histologic_Type"]["referenceBlock"])
@@ -155,7 +179,10 @@ class RuleReportDecomposerTests(unittest.TestCase):
         records = case["structured_report"]["DxItems"]
         self.assertEqual("Surgical", case["structured_report"]["reportType"])
         self.assertEqual(["mastectomy"], case["structured_report"]["reportSubTypes"])
-        self.assertEqual("IC", records["Histologic_Type"]["DxResultCls"])
+        self.assertEqual(
+            INVASIVE_CARCINOMA,
+            records["Histologic_Type"]["DxResultCls"],
+        )
         self.assertEqual("Grade II", records["Histologic_Grade"]["DxResultCls"])
         self.assertEqual(
             "Present", records["Angiolymphatic_permeation"]["DxResultCls"]
@@ -173,7 +200,7 @@ class RuleReportDecomposerTests(unittest.TestCase):
         record = artifact["payload"]["case_list"][0]["structured_report"][
             "DxItems"
         ]["Histologic_Type"]
-        self.assertEqual("IC", record["DxResultCls"])
+        self.assertEqual(INVASIVE_CARCINOMA, record["DxResultCls"])
         self.assertIn("Invasive ductal carcinoma", record["DxResultTxt"])
 
 

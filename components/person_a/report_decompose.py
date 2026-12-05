@@ -38,7 +38,15 @@ import logging
 import re
 from typing import Any
 
-from components.person_a.reference_data import load_dx_candidates
+from components.person_a.reference_data import (
+    load_dx_candidates,
+    load_report_histologic_mapping,
+)
+from contracts.histologic_type import (
+    HISTOLOGIC_TYPE_CLASS_SET,
+    OTHERS,
+    canonicalize_label_text,
+)
 from contracts.runtime import (
     cli_parser,
     load_case_list_input,
@@ -2384,41 +2392,23 @@ WLW_ITEM_NAMES = {
     'Tumor_infiltrating_lymphocytes_(TILs)': 'Tumor_infiltrating_lymphocytes_TILs',
 }
 
-WLW_HISTOLOGIC_CLASSES = {
-    'Usual ductal hyperplasia': 'UDH',
-    'Columnar cell lesions, including flat epithelial atypia': 'FEA',
-    'Atypical ductal hyperplasia': 'ADH',
-    'Ductal carcinoma in situ': 'DCIS',
-    'Papillary ductal carcinoma in situ': 'DCIS',
-    'Carcinoma in situ, NOS': 'DCIS',
-    'Carcinoma, NOS': 'AMBIGUOUS',
-    'Papillary carcinoma, NOS': 'AMBIGUOUS',
-    'Suspicious / atypical, not further classified': 'AMBIGUOUS',
-}
-WLW_INVASIVE_HISTOLOGIC_CLASSES = {
-    cls
-    for _, cls, rank in TYPE_RULES
-    if rank >= 4 and cls not in ('Carcinoma, NOS', 'Papillary carcinoma, NOS')
-}
 
+def _wlw_histologic_class(cls, report_mapping):
+    """Map a lab_19 parser result through the authoritative report table."""
 
-def _wlw_histologic_class(cls):
-    """Map a lab_19 Histologic Type result to the WLW seven-class output."""
-
-    if cls in WLW_HISTOLOGIC_CLASSES:
-        return WLW_HISTOLOGIC_CLASSES[cls]
-    if cls in WLW_INVASIVE_HISTOLOGIC_CLASSES:
-        return 'IC'
-    if isinstance(cls, str) and cls:
-        return 'OTHER'
-    return 'AMBIGUOUS'
+    if cls in HISTOLOGIC_TYPE_CLASS_SET:
+        return cls
+    if isinstance(cls, str) and cls in report_mapping:
+        return report_mapping[cls]
+    return OTHERS
 
 
 class Candidates(object):
     """Adapt the WLW in-memory candidate catalog to the lab_19 parser."""
 
-    def __init__(self, items):
+    def __init__(self, items, report_histologic_mapping):
         self.items = items
+        self.report_histologic_mapping = report_histologic_mapping
 
     def canonical_name(self, item):
         name = WLW_ITEM_NAMES.get(item, item)
@@ -2435,7 +2425,9 @@ class Candidates(object):
         """Return (cls_in_candidates, note or None)."""
         allowed = self.items[item]['DxResultCls']
         if item == 'Histologic_Type':
-            resolved = _wlw_histologic_class(cls)
+            resolved = _wlw_histologic_class(
+                cls, self.report_histologic_mapping
+            )
             if resolved in allowed:
                 note = None if resolved == cls else 'normalized_histologic_type:%s->%s' % (cls, resolved)
                 return resolved, note
@@ -2643,7 +2635,9 @@ def _example_artifact(source: dict[str, Any], producer: str) -> dict[str, Any]:
         records[name] = {
             'dx_pair_id': f'{case_id}-example-dx-{index + 1:03d}',
             'source_report_id': f'{case_id}-example-report',
-            'DxResultCls': 'Not implemented',
+            'DxResultCls': (
+                OTHERS if name == 'Histologic_Type' else 'Not implemented'
+            ),
             'DxResultTxt': 'Example stub; replace with Person A implementation.',
             'DxResultRawTxt': None,
             'referenceBlock': None,
@@ -2749,12 +2743,17 @@ def _structured_case(
             log['secondary_findings_dropped'][item] += len(findings) - 1
         definition = catalog[item]
         reference_wsi = _reference_wsi_ids(finding, source_case, definition)
+        result_text = finding['DxResultTxt']
+        raw_result_text = finding['DxResultRawTxt']
+        if item == 'Histologic_Type':
+            result_text = canonicalize_label_text(result_text)
+            raw_result_text = canonicalize_label_text(raw_result_text)
         records[item] = {
             'dx_pair_id': f'{case_id}-dx-{requested_index:03d}',
             'source_report_id': f'{case_id}-report',
             'DxResultCls': finding['DxResultCls'],
-            'DxResultTxt': finding['DxResultTxt'],
-            'DxResultRawTxt': finding['DxResultRawTxt'],
+            'DxResultTxt': result_text,
+            'DxResultRawTxt': raw_result_text,
             'referenceBlock': _reference_blocks(
                 finding, reference_wsi, source_case
             ),
@@ -2804,6 +2803,10 @@ def build_artifact(
         config['dx_candidates_path'],
         integrity_mode=config.get('asset_integrity', 'enforce'),
     )
+    report_mapping, report_mapping_provenance = load_report_histologic_mapping(
+        config['histologic_report_mapping_path'],
+        integrity_mode=config.get('asset_integrity', 'enforce'),
+    )
     full_catalog = candidate_reference['DxItems']
     requested = source['DxItem_list']
     unknown = [name for name in requested if name not in full_catalog]
@@ -2812,7 +2815,11 @@ def build_artifact(
 
     source_case = source['case_list'][0]
     log = _new_log()
-    parsed = decompose_case(source_case, Candidates(full_catalog), log)
+    parsed = decompose_case(
+        source_case,
+        Candidates(full_catalog, report_mapping),
+        log,
+    )
     case = _structured_case(source_case, parsed, requested, full_catalog, log)
     _audit(source_case, parsed, log)
     case_id = case['case_id']
@@ -2827,6 +2834,7 @@ def build_artifact(
             'DxItem_list': list(requested),
             'reference_versions': {
                 'dx_candidates': candidate_provenance,
+                'histologic_type_report_mapping': report_mapping_provenance,
                 'report_decomposer': {
                     'algorithm': 'lab19-rule-based-v4.0',
                     'source': 'lab_19/metadata/analysis/report_decomposer.py',

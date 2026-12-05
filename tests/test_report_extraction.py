@@ -5,10 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from components.person_a.histologic_type_classifier import (
-    HISTOLOGIC_TYPE_CLASSES,
-    classify_histologic_type,
-)
+from components.person_a.histologic_type_classifier import classify_histologic_type
 from components.person_a.medgemma_extractor import _chunks, _json_object
 from components.person_a.medgemma_extractor import _canonical_key
 from components.person_a.prepare_case_list import build_case_list
@@ -21,6 +18,17 @@ from components.person_a.report_extraction import (
     extract_vghtc_items,
 )
 from contracts.paths import REFERENCE_ROOT
+from contracts.histologic_type import (
+    ATYPICAL_DUCTAL_HYPERPLASIA,
+    DUCTAL_CARCINOMA_IN_SITU,
+    FLAT_EPITHELIAL_ATYPIA,
+    HISTOLOGIC_TYPE_CLASSES,
+    INVASIVE_CARCINOMA,
+    NORMAL,
+    OTHERS,
+    PATHOLOGICAL_BENIGN,
+    USUAL_DUCTAL_HYPERPLASIA,
+)
 from contracts.runtime import validate_artifact, validate_case_list_input
 
 
@@ -35,20 +43,19 @@ def _definition(result: str, reference_type: list[str]) -> dict[str, object]:
 
 
 class ReportExtractionTests(unittest.TestCase):
-    def test_histologic_type_uses_the_agreed_seven_classes(self) -> None:
+    def test_histologic_type_uses_the_canonical_classes(self) -> None:
         examples = {
-            "usual ductal hyperplasia": "UDH",
-            "flat epithelial atypia": "FEA",
-            "atypical ductal hyperplasia": "ADH",
-            "ductal carcinoma in situ": "DCIS",
-            "invasive ductal carcinoma": "IC",
-            "fibroadenoma": "OTHER",
-            "carcinoma": "AMBIGUOUS",
+            "negative for malignancy": NORMAL,
+            "sclerosing adenosis": PATHOLOGICAL_BENIGN,
+            "usual ductal hyperplasia": USUAL_DUCTAL_HYPERPLASIA,
+            "flat epithelial atypia": FLAT_EPITHELIAL_ATYPIA,
+            "atypical ductal hyperplasia": ATYPICAL_DUCTAL_HYPERPLASIA,
+            "ductal carcinoma in situ": DUCTAL_CARCINOMA_IN_SITU,
+            "invasive ductal carcinoma": INVASIVE_CARCINOMA,
+            "fibroadenoma": OTHERS,
+            "carcinoma": OTHERS,
         }
-        self.assertEqual(
-            ("UDH", "FEA", "ADH", "DCIS", "IC", "OTHER", "AMBIGUOUS"),
-            HISTOLOGIC_TYPE_CLASSES,
-        )
+        self.assertEqual(8, len(HISTOLOGIC_TYPE_CLASSES))
         for raw_text, expected in examples.items():
             with self.subTest(raw_text=raw_text):
                 self.assertEqual(expected, classify_histologic_type(raw_text))
@@ -75,7 +82,7 @@ class ReportExtractionTests(unittest.TestCase):
     def test_histologic_type_is_classified_and_other_items_remain_free_text(self) -> None:
         catalog = {
             "Histologic_Type": {
-                **_definition("UDH", ["HE"]),
+                **_definition(USUAL_DUCTAL_HYPERPLASIA, ["HE"]),
                 "DxResultCls": list(HISTOLOGIC_TYPE_CLASSES),
             },
             "ER_status": {
@@ -102,7 +109,10 @@ class ReportExtractionTests(unittest.TestCase):
             case
         )
         results = {pair["dx_item"]: pair for pair in case["dx_pairs"]}
-        self.assertEqual("IC", results["Histologic_Type"]["dx_result"])
+        self.assertEqual(
+            INVASIVE_CARCINOMA,
+            results["Histologic_Type"]["dx_result"],
+        )
         self.assertEqual(
             "Invasive ductal carcinoma.",
             results["Histologic_Type"]["dx_result_text"],
@@ -145,7 +155,10 @@ Gross description: Histologic Type: this must not replace the diagnosis.
             extracted["Histologic Type"],
         )
         self.assertEqual("Absent.", extracted["Microcalcification"])
-        self.assertEqual("IC", classify_histologic_type(extracted["Histologic Type"]))
+        self.assertEqual(
+            INVASIVE_CARCINOMA,
+            classify_histologic_type(extracted["Histologic Type"]),
+        )
 
     def test_cgmh_extractor_preserves_aliases_and_grade_subitems(self) -> None:
         report = (
@@ -206,10 +219,10 @@ Gross description: Histologic Type: this must not replace the diagnosis.
         ReportExtractionEngine(catalog).fill_case(case)
         self.assertEqual([pair], case["dx_pairs"])
 
-    def test_existing_histologic_text_is_normalized_to_seven_class(self) -> None:
+    def test_existing_histologic_text_is_normalized_to_canonical_class(self) -> None:
         catalog = {
             "Histologic_Type": {
-                **_definition("UDH", ["HE"]),
+                **_definition(USUAL_DUCTAL_HYPERPLASIA, ["HE"]),
                 "DxResultCls": list(HISTOLOGIC_TYPE_CLASSES),
             }
         }
@@ -223,25 +236,50 @@ Gross description: Histologic Type: this must not replace the diagnosis.
         }
         case = {"case_id": "case-001", "reports": [], "dx_pairs": [pair]}
         ReportExtractionEngine(catalog).fill_case(case)
-        self.assertEqual("IC", pair["dx_result"])
+        self.assertEqual(INVASIVE_CARCINOMA, pair["dx_result"])
         self.assertEqual(
             "Invasive carcinoma of no special type", pair["dx_result_text"]
         )
 
+    def test_existing_legacy_label_is_not_retained_in_text_fields(self) -> None:
+        catalog = {
+            "Histologic_Type": {
+                **_definition(USUAL_DUCTAL_HYPERPLASIA, ["HE"]),
+                "DxResultCls": list(HISTOLOGIC_TYPE_CLASSES),
+            }
+        }
+        pair = {
+            "dx_pair_id": "case-001-dx-001",
+            "case_id": "case-001",
+            "source_report_id": "report-001",
+            "dx_item": "Histologic_Type",
+            "dx_result": "IC",
+            "dx_result_text": "IC",
+            "dx_result_raw_text": "IC",
+            "reference_wsi_ids": [],
+        }
+        case = {"case_id": "case-001", "reports": [], "dx_pairs": [pair]}
+        ReportExtractionEngine(catalog).fill_case(case)
+        self.assertEqual(INVASIVE_CARCINOMA, pair["dx_result"])
+        self.assertEqual(INVASIVE_CARCINOMA, pair["dx_result_text"])
+        self.assertEqual(INVASIVE_CARCINOMA, pair["dx_result_raw_text"])
+
     def test_optional_medgemma_helpers_do_not_require_model_dependencies(self) -> None:
         self.assertEqual(["abcd", "cdef", "ef"], _chunks("abcdef", 4, 2))
         self.assertEqual(
-            {"Histologic_Type": "IC"},
-            _json_object('```json\n{"Histologic_Type": "IC"}\n```'),
+            {"Histologic_Type": INVASIVE_CARCINOMA},
+            _json_object(
+                '```json\n{"Histologic_Type": "Invasive Carcinoma(IC)"}\n```'
+            ),
         )
         self.assertEqual(
             _canonical_key("Histologic_Type"), _canonical_key("Histologic Type")
         )
         self.assertEqual(
-            {"Histologic_Type": "IC"},
+            {"Histologic_Type": INVASIVE_CARCINOMA},
             _json_object(
                 'Example: {"ignored": true}\nAnswer: '
-                '{"Histologic_Type": "IC"}\nDone.'
+                '{"Histologic_Type": "Invasive Carcinoma(IC)"}\nDone.'
             ),
         )
 
@@ -435,12 +473,16 @@ Gross description: Histologic Type: this must not replace the diagnosis.
                     REFERENCE_ROOT
                     / "person_a/template_ref/DxStructuredCandidates_integrated.json"
                 ),
+                "histologic_report_mapping_path": str(
+                    REFERENCE_ROOT
+                    / "person_a/template_ref/Histologic_Type_mappingTable.json"
+                ),
             }
             artifact = build_artifact(case_list, config)
             validate_artifact(artifact, "D.DxPairs")
             case_payload = artifact["payload"]["case_list"][0]
             item = case_payload["structured_report"]["DxItems"]["Histologic_Type"]
-            self.assertEqual("IC", item["DxResultCls"])
+            self.assertEqual(INVASIVE_CARCINOMA, item["DxResultCls"])
             self.assertEqual(histologic.rstrip("."), item["DxResultTxt"])
             self.assertEqual(["A"], item["referenceBlock"])
             self.assertEqual(["case-raw-001-he"], item["referenceWSI"])

@@ -19,6 +19,7 @@ from components.person_e.selection import (
     select_layer,
 )
 from contracts.metadata import iter_rois
+from contracts.histologic_type import require_canonical_histologic_type
 from contracts.paths import (
     PROJECT_ROOT,
     RUN_ROOT,
@@ -163,6 +164,11 @@ def _prefix_label_space(
         ):
             raise ValueError(
                 f"{description} active_DxResult_dict must contain unique labels"
+            )
+        for result in active_results.get("Histologic_Type", ()):
+            require_canonical_histologic_type(
+                result,
+                context=f"{description} Histologic_Type label",
             )
         return active_items, active_results
 

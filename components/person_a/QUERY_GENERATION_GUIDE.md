@@ -39,7 +39,8 @@ status, response hashes, input strategies, missing/unexpected/wrong-type paths,
 invalid values, and filled condition paths are recorded under
 `reference_versions.learnable_query_generation.generation_attempts`.
 This is a model retry. There is no condition-reference fallback.
-The local-delivery smoke uses five condition-free ADH evidence texts from a
+The local-delivery smoke uses five condition-free
+`Atypical Ductal Hyperplasia(ADH)` evidence texts from a
 dedicated smoke asset to check execution, not retrieval/generalization quality.
 
 ## Required external files

@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from components.person_a.asset_integrity import verify_external_asset
+from contracts.histologic_type import (
+    HISTOLOGIC_TYPE_CLASS_SET,
+    HISTOLOGIC_TYPE_CLASSES,
+    require_canonical_histologic_type,
+)
 from contracts.paths import resolve_person_reference_path, sibling_logical_path
 
 
@@ -43,7 +48,15 @@ def load_dx_candidates(
     document, provenance = load_reference(
         configured_path, integrity_mode=integrity_mode
     )
-    return document["structured_report"], provenance
+    structured_report = document["structured_report"]
+    histologic = structured_report.get("DxItems", {}).get("Histologic_Type", {})
+    classes = histologic.get("DxResultCls")
+    if classes != list(HISTOLOGIC_TYPE_CLASSES):
+        raise ValueError(
+            "Histologic_Type candidate classes must equal the canonical WLW "
+            f"vocabulary in order; got {classes!r}"
+        )
+    return structured_report, provenance
 
 
 def load_histologic_mapping(
@@ -74,6 +87,45 @@ def load_histologic_mapping(
             raise ValueError(
                 f"Histologic Type mapping {result_class!r} needs a non-negative "
                 "typeLevel_idx"
+            )
+        require_canonical_histologic_type(
+            result_class,
+            context="Histologic Type mapping key",
+        )
+        require_canonical_histologic_type(
+            dx_result,
+            context=f"Histologic Type mapping {result_class!r} DxResult",
+        )
+        if dx_result != result_class:
+            raise ValueError(
+                f"Histologic Type mapping key {result_class!r} must equal "
+                f"DxResult {dx_result!r}"
+            )
+    return mapping, provenance
+
+
+def load_report_histologic_mapping(
+    configured_path: str | Path,
+    *,
+    integrity_mode: str = "enforce",
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Load the lab_19 report-parser class to WLW class mapping."""
+
+    document, provenance = load_reference(
+        configured_path, integrity_mode=integrity_mode
+    )
+    mapping = document.get("Histologic_Type_mappingTable_from_report")
+    if not isinstance(mapping, dict) or not mapping:
+        raise ValueError(
+            "Histologic_Type_mappingTable_from_report must be a non-empty object"
+        )
+    for source, target in mapping.items():
+        if not isinstance(source, str) or not source:
+            raise ValueError("Report Histologic Type mapping keys must be strings")
+        if target not in HISTOLOGIC_TYPE_CLASS_SET:
+            raise ValueError(
+                f"Report Histologic Type mapping {source!r} has non-canonical "
+                f"target {target!r}"
             )
     return mapping, provenance
 

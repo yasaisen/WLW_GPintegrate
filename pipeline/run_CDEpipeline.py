@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
 
 from components.person_a.reference_data import load_histologic_mapping
 from components.person_d.mapping import load_acceptance
+from contracts.histologic_type import require_canonical_histologic_type
 from contracts.metadata import single_case
 from contracts.paths import (
     RUN_ROOT,
@@ -256,6 +257,10 @@ def load_static_criteria(
             normalized_count += 1
 
         dx_result = str(criterion["DxResult"])
+        require_canonical_histologic_type(
+            dx_result,
+            context=f"static criteria[{index}].DxResult",
+        )
         type_level = int(criterion["typeLevel_idx"])
         if dx_result in by_result:
             raise ValueError(f"Duplicate static DxResult: {dx_result!r}")

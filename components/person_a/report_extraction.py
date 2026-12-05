@@ -19,6 +19,7 @@ import logging
 from typing import Any
 
 from components.person_a.histologic_type_classifier import classify_histologic_type
+from contracts.histologic_type import canonicalize_label_text
 
 
 # Keep the two Query_Design regex implementations separate. Their aliases and
@@ -247,7 +248,7 @@ def extract_vghtc_items(report_text: str) -> dict[str, str]:
     # VGHTC reports commonly encode the tumour type only in the leading
     # Pathologic diagnosis section rather than under a "Histologic Type:"
     # label.  Preserve the complete diagnosis text as evidence; the dedicated
-    # seven-class classifier normalises it downstream.
+    # canonical Histologic Type classifier normalises it downstream.
     if "Histologic Type" not in extracted:
         diagnosis = VGHTC_PATHOLOGIC_DIAGNOSIS_RE.search(report_text)
         if diagnosis:
@@ -495,11 +496,23 @@ class ReportExtractionEngine:
                 if item_name not in self.catalog:
                     continue
                 raw_value = pair["dx_result"]
+                is_histologic_type = _key(item_name) == _key("Histologic_Type")
+                if is_histologic_type:
+                    for text_field in ("dx_result_text", "dx_result_raw_text"):
+                        if text_field in pair:
+                            pair[text_field] = canonicalize_label_text(
+                                pair[text_field]
+                            )
                 result_class = self._mapped_result_class(item_name, raw_value)
                 if result_class != raw_value:
                     pair["dx_result"] = result_class
-                    pair.setdefault("dx_result_text", raw_value)
-                    pair.setdefault("dx_result_raw_text", raw_value)
+                    recorded_text = (
+                        canonicalize_label_text(raw_value)
+                        if is_histologic_type
+                        else raw_value
+                    )
+                    pair.setdefault("dx_result_text", recorded_text)
+                    pair.setdefault("dx_result_raw_text", recorded_text)
             return case
 
         extracted_by_item: dict[str, dict[str, str]] = {}
@@ -530,6 +543,11 @@ class ReportExtractionEngine:
                 continue
             pair_number = len(pairs) + 1
             raw_value = extracted["raw_value"]
+            recorded_text = (
+                canonicalize_label_text(raw_value)
+                if _key(item_name) == _key("Histologic_Type")
+                else raw_value
+            )
             pairs.append(
                 {
                     "dx_pair_id": f"{case['case_id']}-dx-{pair_number:03d}",
@@ -537,8 +555,8 @@ class ReportExtractionEngine:
                     "source_report_id": extracted["report_id"],
                     "dx_item": item_name,
                     "dx_result": self._mapped_result_class(item_name, raw_value),
-                    "dx_result_text": raw_value,
-                    "dx_result_raw_text": raw_value,
+                    "dx_result_text": recorded_text,
+                    "dx_result_raw_text": recorded_text,
                     "reference_wsi_ids": [],
                 }
             )

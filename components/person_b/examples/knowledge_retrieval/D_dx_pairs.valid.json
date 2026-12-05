@@ -52,7 +52,7 @@
             "Histologic_Type": {
               "dx_pair_id": "example-case-example-dx-001",
               "source_report_id": "example-case-example-report",
-              "DxResultCls": "IC",
+              "DxResultCls": "Invasive Carcinoma(IC)",
               "DxResultTxt": "Synthetic invasive carcinoma of no special type (contract example).",
               "DxResultRawTxt": null,
               "referenceBlock": null,

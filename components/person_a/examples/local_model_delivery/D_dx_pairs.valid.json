@@ -27,7 +27,7 @@
             "Histologic_Type": {
               "dx_pair_id": "case-001-dx-001",
               "source_report_id": "report-001",
-              "DxResultCls": "ADH",
+              "DxResultCls": "Atypical Ductal Hyperplasia(ADH)",
               "DxResultTxt": "Atypical ductal hyperplasia",
               "DxResultRawTxt": "Focal atypical ductal hyperplasia",
               "referenceBlock": null,

@@ -6,7 +6,7 @@ model is involved.
 | File | Role |
 |---|---|
 | `A_literature.valid.json` | the A from `../prepare_literature` (a test checks they are identical) |
-| `D_dx_pairs.valid.json` | a valid D built with Person A's contract stub; `Histologic_Type` is `IC` |
+| `D_dx_pairs.valid.json` | a valid D built with Person A's contract stub; `Histologic_Type` is `Invasive Carcinoma(IC)` |
 | `config.example.json` | `mode: dense` with the **hashing** test embedder |
 | `F_chunks.expected.json` | the F that the commands below produce |
 

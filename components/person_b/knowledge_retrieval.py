@@ -14,6 +14,7 @@ from typing import Any
 
 from components.person_b import dense
 from components.person_b.assets import logical_path, model_identity, resolve_asset
+from contracts.histologic_type import require_canonical_histologic_type
 from contracts.metadata import dx_items, single_case
 from contracts.runtime import cli_parser, load_config, load_inputs, write_artifact
 
@@ -102,9 +103,17 @@ def _retrieval_settings(config: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"retrieval.candidate_k ({candidate_k}) must be >= top_k ({top_k})")
     if top_k < min_chunks:
         raise ValueError(f"retrieval.top_k ({top_k}) must be >= retrieval.min_chunks ({min_chunks})")
+    dx_items_to_retrieve = set(retrieval.get("dx_items", ["Histologic_Type"]))
+    queries = retrieval["queries"]
+    if "Histologic_Type" in dx_items_to_retrieve:
+        for result_class in queries:
+            require_canonical_histologic_type(
+                result_class,
+                context="retrieval.queries Histologic Type key",
+            )
     return {
-        "dx_items": set(retrieval.get("dx_items", ["Histologic_Type"])),
-        "queries": retrieval["queries"],
+        "dx_items": dx_items_to_retrieve,
+        "queries": queries,
         "top_k": top_k,
         "candidate_k": candidate_k,
         "min_chunks": min_chunks,
@@ -147,7 +156,7 @@ def build_dense_artifact(
         cls = pair["DxResultCls"]
         query = settings["queries"].get(cls) if isinstance(cls, str) else None
         if query is None:
-            # e.g. OTHER / AMBIGUOUS: 甲 marks these unmapped and does not read chunks.
+            # Classes without a configured literature query emit no chunks.
             print(
                 f"{pair['dx_pair_id']}: no retrieval query for {dx_item}={cls!r}; "
                 "no chunks emitted",
