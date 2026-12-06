@@ -52,6 +52,9 @@ def run_evidence(
             "gt_bracs": str(Path(gt_bracs).resolve()),
             "random_repetitions": random_repetitions,
             "geometry": {"coordinate_space": "WSI level-0 pixels", "polygon_preferred": True, "xywh_fallback": True, "union_before_intersection": True},
+            "top_k_score_policy": "all submitted ROIs require finite CLEE layer-0 scores; otherwise case Top-K is N/A",
+            "hard_integrity_error_policy": "invalidate case and exclude from core geometry metrics",
+            "random_baseline_uncertainty": "Monte Carlo SE/CI for per-case expected means; paired case bootstrap for aggregate deltas",
         }
     )
     provenance = build_provenance(
@@ -79,7 +82,13 @@ def run_exp4(
     result.setdefault("per_roi", result.get("per_chunk_judgment", []))
     result.setdefault("per_class", result.get("condition_per_query", []))
     config = _base_config("Exp-4")
-    config.update({"run_roots": {str(k): str(Path(v).resolve()) for k, v in run_roots.items()}, "judgment_join": ["query_key+document_sha256", "query_key+content_only_sha256"], "missing_judgment_policy": "N/A; never grade 0"})
+    config.update({
+        "run_roots": {str(k): str(Path(v).resolve()) for k, v in run_roots.items()},
+        "judgment_join": ["query_key+document_sha256", "query_key+content_only_sha256"],
+        "missing_judgment_policy": "N/A; never grade 0",
+        "content_metric_release_gate": "all five queries judged + human_verified + verified K3/K5/K7 union pool",
+        "stage_status_policy": "evaluate retrieval F independently from generation G",
+    })
     artifacts = [path for root in run_roots.values() for path in artifact_paths(root)]
     provenance = build_provenance(
         repo=REPO_ROOT,
@@ -95,7 +104,14 @@ def run_exp5(
     result = evaluate_report_decomposition(run_root, report_reference, mapping_table)
     result.setdefault("per_class", result.get("per_dxitem", []))
     config = _base_config("Exp-5")
-    config.update({"run_root": str(Path(run_root).resolve()), "normalization": "NFKC+casefold+whitespace+punctuation+deterministic unit conversion", "semantic_model_matching": False})
+    config.update({
+        "run_root": str(Path(run_root).resolve()),
+        "normalization": "NFKC+casefold+whitespace+punctuation+deterministic unit conversion",
+        "semantic_model_matching": False,
+        "production_scope": ["Histologic_Type"],
+        "all_reference_dxitems_policy": "delivery coverage diagnostics, not formal production scope",
+        "numeric_matching": "independent one-to-one occurrence pairing using DxItem and non-numeric identifiers",
+    })
     provenance = build_provenance(
         repo=REPO_ROOT,
         source_paths={"report_reference": report_reference, "mapping_table": mapping_table},
@@ -123,7 +139,14 @@ def run_exp6(
     result.setdefault("per_roi", result.get("per_image_attribute", []))
     result.setdefault("per_class", result.get("per_attribute", []))
     config = _base_config("Exp-6")
-    config.update({"golden_run_root": str(Path(golden_run_root).resolve()), "bracs_run_root": str(Path(bracs_run_root).resolve()), "sparse_gt_policy": "unobserved is not negative", "bracs_metric_name": "pseudo-label agreement"})
+    config.update({
+        "golden_run_root": str(Path(golden_run_root).resolve()),
+        "bracs_run_root": str(Path(bracs_run_root).resolve()),
+        "sparse_gt_policy": "unobserved is not negative",
+        "bracs_metric_name": "pseudo-label agreement",
+        "bracs_unable_to_confirm_policy": "reference_unverified; excluded from primary agreement denominator",
+        "consensus_metric_semantics": "consensus_any_hit; consensus_top1 is N/A without ranking",
+    })
     provenance = build_provenance(
         repo=REPO_ROOT,
         source_paths={"golden_reference": golden_reference, "bracs_reference": bracs_reference, "label_map": label_map},

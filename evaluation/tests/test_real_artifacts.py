@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from evaluation.common.artifacts import identity_set_hash, load_artifact
+from evaluation.common.metric_attributes import evaluate_visual_attribute_extraction
+from evaluation.common.metric_retrieval import evaluate_retrieval_and_conditions
 
 REPO = Path(__file__).resolve().parents[2]
 LAB = REPO.parent
@@ -49,11 +51,60 @@ def test_exp4_partial_failures_remain_in_manifest() -> None:
         assert {item["failed_stage"] for item in manifest["skipped_cases"]} == {"query_generation"}
 
 
+def test_exp4_retrieval_is_evaluated_independently_from_generation() -> None:
+    result = evaluate_retrieval_and_conditions(
+        run_roots={k: RUN / f"ABpipeline_chunk{k}" for k in (3, 5, 7)},
+        mapping_table_path=ANALYSIS / "Histologic_Type_mappingTable.json",
+        criteria_reference_path=ANALYSIS / "[typeLevel]visualAttrs_v1.2.1_2603241656.json",
+        judgments_path=ANALYSIS / "retrieval_judgments.json",
+    )
+    rows = {(row["diagnosis"], row["k"]): row for row in result["per_query"]}
+    for diagnosis in ("DCIS", "IC"):
+        representative_ids = {rows[(diagnosis, k)]["case_id"] for k in (3, 5, 7)}
+        assert len(representative_ids) == 1
+        for k in (5, 7):
+            row = rows[(diagnosis, k)]
+            assert row["retrieved_n"] == k
+            assert row["retrieval_status"] == "missing_judgment"
+            assert row["generation_status"] == "failed"
+    metrics = result["summary"]["metrics"]
+    assert metrics["B.hit_at_3"]["value"] is None
+    assert metrics["B.hit_at_3"]["null_reason"] == "incomplete_query_judgment_or_failed_retrieval"
+    assert metrics["B.strong_relevant_chunk_count_at_3"]["value"] is None
+    for k in (3, 5, 7):
+        assert f"C.must_recall_at_{k}" in metrics
+        assert f"C.polarity_conflict_rate_at_{k}" in metrics
+        assert f"C.not_mentioned_rate_at_{k}" in metrics
+
+
 def test_retrieval_judgments_use_stable_hash_keys_and_are_not_human_verified() -> None:
     document = json.loads((ANALYSIS / "retrieval_judgments.json").read_text(encoding="utf-8"))
     assert document["human_verified"] is False
     assert len(document["judgments"]) == 75
     assert all(item.get("query_key") and item.get("document_sha256") and item.get("content_only_sha256") for item in document["judgments"])
+
+
+def test_exp6_excludes_unverified_pseudo_references_and_reports_macro_views() -> None:
+    result = evaluate_visual_attribute_extraction(
+        golden_run_root=RUN / "Dpipeline/goldenDataset_cleaned_v1.0_2603271640",
+        bracs_run_root=RUN / "Dpipeline/metadata_dynamicMPP_BRACStest__v2.2_2607241501",
+        golden_reference_path=ANALYSIS / "goldenDataset_cleaned_v1.0_2603271640.json",
+        bracs_reference_path=ANALYSIS / "[metadata]dynamicMPP[BRACStest]_v2.2_2607241501.json",
+        label_map_path=LAB / "reference/person_d/template_ref/criteria_label_map.json",
+    )
+    metrics = result["summary"]["metrics"]
+    assert result["summary"]["status_counts"]["reference_unverified"] == 225
+    assert metrics["I.consensus_any_hit"]["eligible_n"] == 13479
+    assert metrics["I.consensus_top1_hit"]["value"] is None
+    for code in ("D", "I"):
+        assert f"{code}.set_f1_observed_field_macro" in metrics
+        assert f"{code}.set_f1_attribute_macro" in metrics
+    details = result["metric_details"]["annotation_sparsity"]
+    assert details["bracs_pseudo_reference_fields_total"] == 13704
+    assert details["bracs_pseudo_determinate_evaluable_fields"] == 13479
+    assert details["bracs_pseudo_reference_unverified_fields"] == 225
+    assert {row["stratum"] for row in result["golden_strata"]} >= {"case_class"}
+    assert {row["stratum"] for row in result["bracs_pseudo_agreement"]} >= {"case_class", "roi_class"}
 
 
 def test_ce_bridge_is_not_matching_producer() -> None:

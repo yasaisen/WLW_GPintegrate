@@ -25,8 +25,8 @@ from .artifacts import (
 from .constants import COVERAGE_THRESHOLDS, FIVE_CLASSES, HIT_THRESHOLDS, SEED, SEVEN_CLASSES, TOP_K
 from .geometry import best_overlap, coverage, geometry_from_level0, geometry_from_roi, overlap_metrics, union_geometries
 from .gt_loaders import BracsCase, ReferenceROI, load_bracs
-from .io_utils import metric_record, read_csv
-from .statistics import finite_mean, paired_bootstrap, percentiles, safe_ratio
+from .io_utils import metric_record, read_csv, stable_hash
+from .statistics import bootstrap_mean, finite_mean, monte_carlo_mean, paired_bootstrap, percentiles, safe_ratio
 
 
 @dataclass(frozen=True)
@@ -255,14 +255,18 @@ def _random_baseline(
         for threshold in HIT_THRESHOLDS:
             hits[threshold].append(_single_hit_for_ids(selected, predictions, targets, threshold, oracle))
         coverages.append(_coverage_for_ids(selected, predictions, targets, oracle))
+    hit_summaries = {str(threshold): monte_carlo_mean(values) for threshold, values in hits.items()}
+    coverage_summary = monte_carlo_mean(coverages)
     return {
         "pool_n": len(usable),
         "budget": budget,
         "repetitions": repetitions,
-        "hit_mean": {str(threshold): float(np.mean(values)) for threshold, values in hits.items()},
-        "hit_ci_95": {str(threshold): [float(np.percentile(values, 2.5)), float(np.percentile(values, 97.5))] for threshold, values in hits.items()},
-        "coverage_mean": float(np.mean(coverages)) if coverages else None,
-        "coverage_ci_95": [float(np.percentile(coverages, 2.5)), float(np.percentile(coverages, 97.5))] if coverages else None,
+        "hit_mean": {threshold: summary["mean"] for threshold, summary in hit_summaries.items()},
+        "hit_mean_mc_se": {threshold: summary["se"] for threshold, summary in hit_summaries.items()},
+        "hit_mean_ci_95": {threshold: summary["ci_95"] for threshold, summary in hit_summaries.items()},
+        "coverage_mean": coverage_summary["mean"],
+        "coverage_mean_mc_se": coverage_summary["se"],
+        "coverage_mean_ci_95": coverage_summary["ci_95"],
         "area_match_failures": match_failures,
         "area_matching_method": "five_log_area_quantile_bins" if area_targets else None,
     }
@@ -301,6 +305,90 @@ def _reference_class_concentration(
         "annotation_conflict_area": conflict_area,
         "unannotated_area": max(0.0, selected_area - target_area - other_area - conflict_area),
     }
+
+
+def _hard_integrity_errors(
+    *,
+    e_index: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any]]],
+    h_index: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any]]],
+    i_index: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any]]],
+    target_dx_id: str,
+    has_matching: bool,
+    g_ids: set[str],
+    h_ids: set[str],
+) -> list[str]:
+    """Return hard stage-integrity violations that invalidate a case."""
+
+    errors: list[str] = []
+    f_ids = set(e_index)
+    if set(h_index) != f_ids or set(i_index) != f_ids:
+        errors.append("roi_identity_set_mismatch_across_stages")
+    for roi_id, (_, roi) in i_index.items():
+        crosscheck = validate_clee_crosscheck(roi, target_dx_id)
+        if crosscheck and crosscheck != "missing_clee_event":
+            errors.append(f"{crosscheck}:{roi_id}")
+    if has_matching and not h_ids.issubset(g_ids):
+        errors.append("H_not_subset_of_G")
+    if not h_ids.issubset(f_ids) or (has_matching and not g_ids.issubset(f_ids)):
+        errors.append("stage_subset_invariant_violation")
+    return sorted(errors)
+
+
+def _topk_diagnostics(
+    *,
+    submitted_ids: set[str],
+    native_selected_ids: set[str],
+    i_index: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any]]],
+    predictions: Mapping[str, PredictionGeometry],
+    target_references: list[ReferenceGeometry],
+    oracle: CoverageOracle,
+) -> dict[str, Any]:
+    """Build fixed Top-K diagnostics only when every submitted ROI has a finite layer-0 score."""
+
+    scored = [
+        (roi_id, score)
+        for roi_id in sorted(submitted_ids)
+        if roi_id in i_index
+        for score in [clee_score(i_index[roi_id][1])]
+        if score is not None
+    ]
+    scored.sort(key=lambda item: (-float(item[1]), item[0]))
+    score_complete = len(scored) == len(submitted_ids)
+    result: dict[str, Any] = {
+        "n_clee_layer0_scores": len(scored),
+        "n_clee_layer0_missing_or_invalid_scores": len(submitted_ids) - len(scored),
+        "topk_score_status": (
+            "no_submitted_candidates"
+            if not submitted_ids
+            else ("available" if score_complete else "incomplete_score_data")
+        ),
+        "submitted_roi_ids_hash": stable_hash(sorted(submitted_ids)),
+        "native_selected_roi_ids_hash": stable_hash(sorted(native_selected_ids)),
+        "clee_layer0_score_hash": (
+            stable_hash([[roi_id, float(score)] for roi_id, score in scored])
+            if score_complete
+            else None
+        ),
+    }
+    for k in TOP_K:
+        if submitted_ids and not score_complete:
+            result[f"h_top{k}_n"] = None
+            result[f"h_top{k}_insufficient_candidates"] = None
+            for threshold in HIT_THRESHOLDS:
+                result[f"h_top{k}_case_hit_single_iogt_{threshold}"] = None
+            result[f"h_top{k}_target_coverage"] = None
+            continue
+        selected = {roi_id for roi_id, _ in scored[: min(k, len(scored))]}
+        result[f"h_top{k}_n"] = len(selected)
+        result[f"h_top{k}_insufficient_candidates"] = len(scored) < k
+        for threshold in HIT_THRESHOLDS:
+            result[f"h_top{k}_case_hit_single_iogt_{threshold}"] = _single_hit_for_ids(
+                selected, predictions, target_references, threshold, oracle
+            )
+        result[f"h_top{k}_target_coverage"] = _coverage_for_ids(
+            selected, predictions, target_references, oracle
+        )
+    return result
 
 
 def evaluate_evidence_pipeline(
@@ -368,14 +456,12 @@ def evaluate_evidence_pipeline(
         e_index = roi_index(e_artifact)
         h_index = roi_index(h_artifact)
         i_index = roi_index(i_artifact)
-        if set(h_index) != set(e_index) or set(i_index) != set(e_index):
-            errors.append({"case_id": case_id, "status": "invalid_artifact", "reason": "roi_identity_set_mismatch_across_stages"})
         shared_hashes[case_id] = identity_set_hash(e_artifact)
         predictions, geometry_errors = _prediction_geometries(e_artifact)
         for error in geometry_errors:
-            errors.append({"case_id": case_id, **error})
+            errors.append({"case_id": case_id, "severity": "warning", **error})
         references, reference_errors = _reference_geometries(gt_case)
-        errors.extend(reference_errors)
+        errors.extend({"severity": "warning", **error} for error in reference_errors)
         target_references = [item for item in references if item.reference.roi_class == gt_case.case_class]
         if not target_references:
             row.update(status="no_gt", failure_reason="no_valid_target_reference_geometry")
@@ -394,14 +480,28 @@ def evaluate_evidence_pipeline(
             for roi_id, (_, roi) in i_index.items()
             if selection_status(roi, "clee", target_dx_id) in {"selected", "rejected"}
         }
-        for roi_id, (_, roi) in i_index.items():
-            crosscheck = validate_clee_crosscheck(roi, target_dx_id)
-            if crosscheck and crosscheck != "missing_clee_event":
-                errors.append({"case_id": case_id, "roi_id": roi_id, "status": "invalid_artifact", "reason": crosscheck})
-        if has_matching and not h_ids.issubset(g_ids):
-            errors.append({"case_id": case_id, "status": "invalid_artifact", "reason": "H_not_subset_of_G"})
-        if not h_ids.issubset(f_ids) or (has_matching and not g_ids.issubset(f_ids)):
-            errors.append({"case_id": case_id, "status": "invalid_artifact", "reason": "stage_subset_invariant_violation"})
+        hard_errors = _hard_integrity_errors(
+            e_index=e_index,
+            h_index=h_index,
+            i_index=i_index,
+            target_dx_id=target_dx_id,
+            has_matching=has_matching,
+            g_ids=g_ids,
+            h_ids=h_ids,
+        )
+        if hard_errors:
+            row.update(
+                status="invalid_artifact",
+                failure_reason=";".join(sorted(hard_errors)),
+                n_f=len(f_ids),
+                n_g=len(g_ids) if has_matching else None,
+                n_submitted_to_clee=len(submitted_ids),
+                n_selected_native=len(h_ids),
+            )
+            for reason in sorted(hard_errors):
+                errors.append({"case_id": case_id, "severity": "hard", "status": "invalid_artifact", "reason": reason})
+            per_case.append(row)
+            continue
 
         stage_ids = {"F": f_ids, "H": h_ids}
         if has_matching:
@@ -459,21 +559,16 @@ def evaluate_evidence_pipeline(
 
         coverage_oracle = CoverageOracle(predictions, target_references)
 
-        scored = [
-            (roi_id, clee_score(roi))
-            for roi_id, (_, roi) in i_index.items()
-            if roi_id in submitted_ids and clee_score(roi) is not None
-        ]
-        scored.sort(key=lambda item: (-float(item[1]), item[0]))
-        row["n_clee_layer0_scores"] = len(scored)
-        row["topk_score_status"] = "available" if len(scored) == len(submitted_ids) else "missing_score_data"
-        for k in TOP_K:
-            selected = {roi_id for roi_id, _ in scored[: min(k, len(scored))]}
-            row[f"h_top{k}_n"] = len(selected)
-            row[f"h_top{k}_insufficient_candidates"] = len(scored) < k
-            for threshold in HIT_THRESHOLDS:
-                row[f"h_top{k}_case_hit_single_iogt_{threshold}"] = _single_hit_for_ids(selected, predictions, target_references, threshold, coverage_oracle) if scored or not submitted_ids else None
-            row[f"h_top{k}_target_coverage"] = _coverage_for_ids(selected, predictions, target_references, coverage_oracle) if scored or not submitted_ids else None
+        row.update(
+            _topk_diagnostics(
+                submitted_ids=submitted_ids,
+                native_selected_ids=h_ids,
+                i_index=i_index,
+                predictions=predictions,
+                target_references=target_references,
+                oracle=coverage_oracle,
+            )
+        )
 
         native_areas = [predictions[roi_id].area for roi_id in h_ids if roi_id in predictions]
         conditional = _random_baseline(
@@ -571,11 +666,60 @@ def _aggregate_evidence_metrics(
     metrics["F.micro_target_reference_coverage"] = metric_record(
         "F.micro_target_reference_coverage", finite_mean(row.get("coverage_f") for row in target_reference_rows), aggregation="target_reference_roi_micro", eligible_n=len(target_reference_rows), total_n=len(target_reference_rows), null_reason="no_valid_target_reference_geometry"
     )
+    for threshold in COVERAGE_THRESHOLDS:
+        suffix = str(threshold).replace(".", "_")
+        for group, case_field, refs in (
+            ("target", f"f_target_reference_hit_rate_{threshold}", target_reference_rows),
+            ("all", f"f_all_reference_hit_rate_{threshold}", reference_rows),
+        ):
+            case_values = [row.get(case_field) for row in evaluated if row.get(case_field) is not None]
+            case_name = f"F.{group}_reference_hit_rate_{suffix}_case_macro"
+            metrics[case_name] = metric_record(
+                case_name,
+                finite_mean(case_values),
+                aggregation="case_macro",
+                eligible_n=len(case_values),
+                total_n=total_n,
+                null_reason="no_eligible_cases",
+            )
+            hits = sum(float(row.get("coverage_f") or 0.0) >= threshold for row in refs)
+            micro_name = f"F.{group}_reference_hit_rate_{suffix}_reference_micro"
+            metrics[micro_name] = metric_record(
+                micro_name,
+                hits / len(refs) if refs else None,
+                aggregation="reference_roi_micro",
+                numerator=hits,
+                denominator=len(refs),
+                eligible_n=len(refs),
+                total_n=len(refs),
+                null_reason="no_valid_reference_geometry",
+            )
     if has_matching:
         target = metrics["G.target_cer_given_f"]["value"]
         other = metrics["G.other_cer_given_f"]["value"]
-        metrics["G.reference_class_selectivity_delta"] = metric_record(
-            "G.reference_class_selectivity_delta", target - other if target is not None and other is not None else None, aggregation="difference_of_case_macros", eligible_n=min(metrics["G.target_cer_given_f"]["eligible_n"], metrics["G.other_cer_given_f"]["eligible_n"]), total_n=total_n, null_reason="insufficient_target_or_other_reference_coverage"
+        metrics["G.unpaired_macro_mean_difference_target_minus_other"] = metric_record(
+            "G.unpaired_macro_mean_difference_target_minus_other", target - other if target is not None and other is not None else None, aggregation="difference_of_unpaired_case_macros", eligible_n=min(metrics["G.target_cer_given_f"]["eligible_n"], metrics["G.other_cer_given_f"]["eligible_n"]), total_n=total_n, null_reason="insufficient_target_or_other_reference_coverage"
+        )
+        paired_rows = [
+            row
+            for row in evaluated
+            if row.get("cer_g_given_f_target") is not None and row.get("cer_g_given_f_other") is not None
+        ]
+        paired_deltas = [
+            float(row["cer_g_given_f_target"]) - float(row["cer_g_given_f_other"])
+            for row in paired_rows
+        ]
+        paired_summary = bootstrap_mean(paired_deltas, repetitions=5000, seed=SEED)
+        paired_ci = paired_summary.get("ci_95")
+        metrics["G.paired_reference_class_selectivity_delta"] = metric_record(
+            "G.paired_reference_class_selectivity_delta",
+            paired_summary.get("value"),
+            aggregation="paired_case_delta_macro",
+            eligible_n=len(paired_rows),
+            total_n=total_n,
+            null_reason="no_cases_with_both_target_and_other_cer",
+            ci_low=paired_ci[0] if isinstance(paired_ci, list) else None,
+            ci_high=paired_ci[1] if isinstance(paired_ci, list) else None,
         )
         pooled_f = sum(float(row.get("coverage_f") or 0.0) for row in target_reference_rows)
         pooled_g = sum(float(row.get("coverage_g") or 0.0) for row in target_reference_rows)
@@ -605,12 +749,43 @@ def _aggregate_evidence_metrics(
         expected_field = f"h_{baseline}_hit_mean_0.5"
         delta_field = f"h_{baseline}_delta_0.5"
         enrichment_field = f"h_{baseline}_enrichment_0.5"
-        for suffix, field in (("expected_hit", expected_field), ("delta", delta_field), ("enrichment", enrichment_field)):
+        for suffix, field in (("expected_hit", expected_field), ("mean_case_enrichment_given_positive_expectation", enrichment_field)):
             usable = [row.get(field) for row in evaluated if row.get(field) is not None]
-            unit = "ratio" if suffix == "enrichment" else "fraction"
+            unit = "ratio" if "enrichment" in suffix else "fraction"
             metrics[f"H.{baseline}_{suffix}_iogt_0_5"] = metric_record(
                 f"H.{baseline}_{suffix}_iogt_0_5", finite_mean(usable), aggregation="case_macro", unit=unit, eligible_n=len(usable), total_n=total_n, null_reason="no_eligible_random_baseline_cases"
             )
+        delta_values = [row.get(delta_field) for row in evaluated if row.get(delta_field) is not None]
+        delta_summary = bootstrap_mean(delta_values, repetitions=5000, seed=SEED)
+        delta_ci = delta_summary.get("ci_95")
+        metrics[f"H.{baseline}_paired_delta_iogt_0_5"] = metric_record(
+            f"H.{baseline}_paired_delta_iogt_0_5",
+            delta_summary.get("value"),
+            aggregation="paired_case_delta_macro",
+            eligible_n=len(delta_values),
+            total_n=total_n,
+            null_reason="no_eligible_random_baseline_cases",
+            ci_low=delta_ci[0] if isinstance(delta_ci, list) else None,
+            ci_high=delta_ci[1] if isinstance(delta_ci, list) else None,
+        )
+        pooled_rows = [
+            row
+            for row in evaluated
+            if row.get(expected_field) is not None and row.get("h_case_hit_single_iogt_0.5") is not None
+        ]
+        observed_sum = sum(float(row["h_case_hit_single_iogt_0.5"]) for row in pooled_rows)
+        expected_sum = sum(float(row[expected_field]) for row in pooled_rows)
+        metrics[f"H.{baseline}_aggregate_hit_rate_ratio_iogt_0_5"] = metric_record(
+            f"H.{baseline}_aggregate_hit_rate_ratio_iogt_0_5",
+            observed_sum / expected_sum if expected_sum else None,
+            aggregation="ratio_of_case_macro_hit_rates",
+            unit="ratio",
+            numerator=observed_sum,
+            denominator=expected_sum,
+            eligible_n=len(pooled_rows),
+            total_n=total_n,
+            null_reason="zero_aggregate_random_expectation",
+        )
     return metrics
 
 
@@ -651,6 +826,7 @@ def compare_frameworks(evaluation_dirs: Mapping[str, str | Path], bootstrap_repe
     for experiment, directory in evaluation_dirs.items():
         rows_by_exp[experiment] = {row["case_id"]: row for row in read_csv(Path(directory) / "per_case.csv")}
     comparisons: dict[str, Any] = {}
+    identity_checks: dict[str, Any] = {}
     fields = (
         "h_case_hit_single_iogt_0.1",
         "h_case_hit_single_iogt_0.5",
@@ -675,5 +851,28 @@ def compare_frameworks(evaluation_dirs: Mapping[str, str | Path], bootstrap_repe
 
             pair_result[field] = paired_bootstrap(values(left), values(right), repetitions=bootstrap_repetitions)
         comparisons[f"{left}_minus_{right}"] = pair_result
-    return {"paired_comparisons": comparisons, "bootstrap_repetitions": bootstrap_repetitions, "seed": SEED}
+        common_cases = sorted(set(rows_by_exp[left]) & set(rows_by_exp[right]))
+        checks: dict[str, Any] = {"paired_n": len(common_cases)}
+        for field in (
+            "submitted_roi_ids_hash",
+            "clee_layer0_score_hash",
+            "native_selected_roi_ids_hash",
+        ):
+            mismatches = [
+                case_id
+                for case_id in common_cases
+                if rows_by_exp[left][case_id].get(field) != rows_by_exp[right][case_id].get(field)
+            ]
+            checks[field] = {
+                "match_n": len(common_cases) - len(mismatches),
+                "mismatch_n": len(mismatches),
+                "mismatch_case_ids": mismatches,
+            }
+        identity_checks[f"{left}_vs_{right}"] = checks
+    return {
+        "paired_comparisons": comparisons,
+        "artifact_identity_checks": identity_checks,
+        "bootstrap_repetitions": bootstrap_repetitions,
+        "seed": SEED,
+    }
 

@@ -71,6 +71,48 @@ def paired_bootstrap(
     }
 
 
+def bootstrap_mean(
+    values: Iterable[float | int | None],
+    *,
+    repetitions: int = 5000,
+    seed: int = SEED,
+) -> dict[str, Any]:
+    usable = np.asarray(
+        [float(value) for value in values if value is not None and math.isfinite(float(value))],
+        dtype=float,
+    )
+    if not usable.size:
+        return {"value": None, "ci_95": None, "eligible_n": 0, "null_reason": "no_eligible_values"}
+    rng = np.random.default_rng(seed)
+    draws = rng.integers(0, len(usable), size=(repetitions, len(usable)))
+    estimates = usable[draws].mean(axis=1)
+    return {
+        "value": float(usable.mean()),
+        "ci_95": [float(np.percentile(estimates, 2.5)), float(np.percentile(estimates, 97.5))],
+        "eligible_n": int(usable.size),
+        "seed": seed,
+        "repetitions": repetitions,
+    }
+
+
+def monte_carlo_mean(values: Iterable[float | int]) -> dict[str, float | int | list[float] | None]:
+    """Mean uncertainty across independent Monte Carlo draws, not an outcome interval."""
+
+    usable = np.asarray(
+        [float(value) for value in values if math.isfinite(float(value))], dtype=float
+    )
+    if not usable.size:
+        return {"mean": None, "se": None, "ci_95": None, "draws": 0}
+    mean = float(usable.mean())
+    se = float(usable.std(ddof=1) / math.sqrt(usable.size)) if usable.size > 1 else 0.0
+    return {
+        "mean": mean,
+        "se": se,
+        "ci_95": [max(0.0, mean - 1.96 * se), min(1.0, mean + 1.96 * se)],
+        "draws": int(usable.size),
+    }
+
+
 def confusion_matrix(labels: Sequence[str], pairs: Iterable[tuple[str, str]]) -> dict[str, Any]:
     index = {label: position for position, label in enumerate(labels)}
     matrix = [[0 for _ in labels] for _ in labels]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
 from pathlib import Path
 from typing import Any, Iterator, Mapping
@@ -147,7 +148,10 @@ def clee_score(roi: Mapping[str, Any], dx_item: str = "Histologic_Type") -> floa
     if not isinstance(item, Mapping):
         return None
     score = item.get("importance")
-    return float(score) if isinstance(score, (int, float)) else None
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return None
+    value = float(score)
+    return value if math.isfinite(value) else None
 
 
 def validate_clee_crosscheck(roi: Mapping[str, Any], target_dx_pair_id: str | None) -> str | None:

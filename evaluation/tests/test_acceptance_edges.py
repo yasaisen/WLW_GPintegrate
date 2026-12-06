@@ -23,15 +23,20 @@ from evaluation.common.metric_evidence import (
     CoverageOracle,
     PredictionGeometry,
     ReferenceGeometry,
+    _hard_integrity_errors,
     _per_class_evidence,
     _random_baseline,
+    _topk_diagnostics,
+    compare_frameworks,
 )
+from evaluation.common.io_utils import write_csv
 from evaluation.common.metric_retrieval import (
     _failed_condition_row,
     _flatten_conditions,
     _ndcg_at_k,
 )
-from evaluation.common.metric_text import _match_multisets, _numeric_values
+from evaluation.common.metric_text import _class_multiset_counts, _match_multisets, _numeric_values
+from evaluation.common.reporting import _fraction_axis_limits
 from evaluation.common.statistics import confusion_matrix, safe_ratio
 
 
@@ -122,6 +127,42 @@ def test_clee_crosscheck_and_score_use_native_selection_and_layer_zero() -> None
     assert validate_clee_crosscheck(roi, "d") == "clee_selection_assigned_as_ref_mismatch"
 
 
+def test_clee_score_rejects_boolean_and_nonfinite_values() -> None:
+    assert clee_score({"pseudo_DxPair": {"0": {"Histologic_Type": {"importance": True}}}}) is None
+    assert clee_score({"pseudo_DxPair": {"0": {"Histologic_Type": {"importance": float("nan")}}}}) is None
+
+
+def test_incomplete_submitted_scores_make_every_fixed_topk_metric_undefined() -> None:
+    predictions = {
+        "a": PredictionGeometry("a", "wsi", box(0, 0, 10, 10), 100),
+        "b": PredictionGeometry("b", "wsi", box(20, 0, 30, 10), 100),
+    }
+    i_index = {
+        "a": ({}, {"pseudo_DxPair": {"0": {"Histologic_Type": {"importance": 0.8}}}}),
+        "b": ({}, {"pseudo_DxPair": {}}),
+    }
+    targets = [_reference()]
+    result = _topk_diagnostics(
+        submitted_ids={"a", "b"}, native_selected_ids={"a"}, i_index=i_index,
+        predictions=predictions, target_references=targets, oracle=CoverageOracle(predictions, targets),
+    )
+    assert result["topk_score_status"] == "incomplete_score_data"
+    assert result["n_clee_layer0_missing_or_invalid_scores"] == 1
+    for k in (1, 3, 5, 10):
+        assert result[f"h_top{k}_n"] is None
+        assert result[f"h_top{k}_case_hit_single_iogt_0.5"] is None
+        assert result[f"h_top{k}_target_coverage"] is None
+
+
+def test_hard_stage_integrity_violation_is_detected() -> None:
+    index = {"a": ({}, {})}
+    errors = _hard_integrity_errors(
+        e_index=index, h_index=index, i_index=index, target_dx_id="d",
+        has_matching=True, g_ids=set(), h_ids={"a"},
+    )
+    assert "H_not_subset_of_G" in errors
+
+
 def test_report_occurrence_same_class_but_different_text_does_not_match() -> None:
     gt = [{"DxResultCls": "Margin", "DxResultTxt": "positive"}]
     prediction = [{"DxResultCls": "Margin", "DxResultTxt": "negative"}]
@@ -131,6 +172,14 @@ def test_report_occurrence_same_class_but_different_text_does_not_match() -> Non
     assert matched == 0
     assert unmatched_gt == [0]
     assert unmatched_prediction == [0]
+
+
+def test_histologic_class_match_is_distinct_from_exact_text_match() -> None:
+    gt = [{"DxResultCls": "Invasive Carcinoma(IC)", "DxResultTxt": "ductal carcinoma"}]
+    prediction = [{"DxResultCls": "Invasive Carcinoma(IC)", "DxResultTxt": "invasive carcinoma"}]
+    exact, _, _, _ = _match_multisets(gt, prediction, "Histologic_Type", {})
+    assert exact == 0
+    assert _class_multiset_counts(gt, prediction, "Histologic_Type", {}) == (1, 0, 0)
 
 
 def test_numeric_normalization_preserves_unitless_and_equates_cm_mm() -> None:
@@ -193,6 +242,8 @@ def test_sparse_multilabel_attribute_and_missing_scores() -> None:
     assert len(rows) == 1
     assert rows[0]["recall"] == 0.5
     assert rows[0]["f1"] == pytest.approx(2 / 3)
+    assert rows[0]["consensus_any_hit"] == 1
+    assert rows[0]["consensus_top1_hit"] is None
     assert rows[0]["plip_hit_at_3"] is None
     assert rows[0]["conch_hit_at_3"] is None
 
@@ -226,6 +277,21 @@ def test_attribute_missing_prediction_unable_to_confirm_and_unsupported() -> Non
     )
     assert unable[0]["unable_to_confirm"] is True
     assert unable[0]["f1"] == 0.0
+
+    unverified = _evaluate_image_attribute(
+        dataset="bracs_pseudo",
+        image_id="roi",
+        case_id="case",
+        case_class="ADH",
+        strata={},
+        reference_attrs={"Attribute": "Unable to confirm"},
+        prediction_roi={"visualAttrs": {"Category": {"Attribute": "Unable to confirm"}}},
+        categories={"Attribute": "Category"},
+        label_map=_label_map(),
+        options={"Attribute": {"A", "Unable to confirm"}},
+    )
+    assert unverified[0]["status"] == "reference_unverified"
+    assert "f1" not in unverified[0]
 
     unsupported = _evaluate_image_attribute(
         dataset="golden",
@@ -280,3 +346,38 @@ def test_artifact_loader_performs_contract_validation(tmp_path) -> None:
     path.write_text(json.dumps({"contract": "D.DxPairs", "payload": {}}), encoding="utf-8")
     with pytest.raises(ContractError):
         load_artifact(path, "D.DxPairs")
+
+
+def test_fraction_axis_includes_negative_deltas_and_zero_baseline() -> None:
+    low, high = _fraction_axis_limits([-0.25, 0.5])
+    assert low < -0.25
+    assert high > 0.5
+    assert low < 0 < high
+
+
+def test_framework_comparison_reports_submitted_score_and_native_identity(tmp_path) -> None:
+    row = {
+        "case_id": "case",
+        "h_case_hit_single_iogt_0.1": 1,
+        "h_case_hit_single_iogt_0.5": 1,
+        "coverage_h_target": 0.5,
+        "reference_class_concentration": 0.75,
+        "n_selected_native": 2,
+        "submitted_roi_ids_hash": "submitted",
+        "clee_layer0_score_hash": "scores",
+        "native_selected_roi_ids_hash": "native",
+    }
+    directories = {}
+    for experiment in ("Exp-2", "Exp-3"):
+        directory = tmp_path / experiment
+        directory.mkdir()
+        write_csv(directory / "per_case.csv", [row])
+        directories[experiment] = directory
+    comparison = compare_frameworks(directories, bootstrap_repetitions=10)
+    checks = comparison["artifact_identity_checks"]["Exp-2_vs_Exp-3"]
+    assert checks["paired_n"] == 1
+    for field in (
+        "submitted_roi_ids_hash", "clee_layer0_score_hash", "native_selected_roi_ids_hash"
+    ):
+        assert checks[field]["match_n"] == 1
+        assert checks[field]["mismatch_n"] == 0

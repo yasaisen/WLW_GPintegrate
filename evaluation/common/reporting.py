@@ -17,6 +17,17 @@ from evaluation import METRIC_VERSION
 from .io_utils import write_csv, write_json, write_jsonl
 
 
+def _fraction_axis_limits(values: list[float] | tuple[float, ...]) -> tuple[float, float]:
+    minimum = min(values)
+    maximum = max(values)
+    if minimum >= 0 and maximum <= 1:
+        return 0.0, 1.0
+    lower = min(0.0, minimum)
+    upper = max(0.0, maximum)
+    margin = max(0.02, (upper - lower) * 0.08)
+    return lower - margin, upper + margin
+
+
 def write_evaluation(
     output_dir: str | Path,
     result: Mapping[str, Any],
@@ -87,7 +98,8 @@ def _summary_figure(path: Path, summary: Mapping[str, Any]) -> None:
     positions = range(len(entries))
     ax.barh(list(positions), values)
     ax.set_yticks(list(positions), labels=labels, fontsize=7)
-    ax.set_xlim(0, 1)
+    ax.set_xlim(*_fraction_axis_limits(values))
+    ax.axvline(0, color="black", linewidth=0.8)
     ax.set_xlabel("fraction")
     ax.invert_yaxis()
     fig.tight_layout()
@@ -102,8 +114,8 @@ def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str
         f"# {experiment} 評估報告",
         "",
         f"- 指標版本：`{summary.get('metric_version', METRIC_VERSION)}`",
-        f"- 預期樣本數：{cohort.get('expected_case_count', 'N/A')}",
-        f"- 觀察樣本數：{cohort.get('observed_case_count', 'N/A')}",
+        f"- 預期樣本數：{cohort.get('expected_case_count', cohort.get('expected_query_k_pairs', 'N/A'))}",
+        f"- 觀察樣本數：{cohort.get('observed_case_count', cohort.get('observed_query_k_pairs', 'N/A'))}",
         "",
         "## 狀態統計",
         "",
@@ -133,6 +145,8 @@ def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str
                 "- BRACS 只標示代表性區域；未重疊區域是未驗證，不是已證實 false positive。",
                 "- other-class reference 不是臨床上絕對不應保留的證據。",
                 "- 幾何命中描述與已標註 reference 的一致性，不等同臨床正確性。",
+                "- G 的 paired selectivity 是同案 target CER 減 other CER；未配對平均差另列，兩者不可互換。",
+                "- Random baseline 同時列出條件化 case-ratio 與 aggregate hit-rate ratio，解讀時須依指標名稱區分。",
             ]
         )
         if experiment == "Exp-2":
@@ -150,13 +164,21 @@ def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str
             ]
         )
     elif experiment == "Exp-5":
-        lines.append("- 正規化只使用確定性文字、標點、大小寫與單位規則，沒有用模型判斷語意近似。")
+        lines.extend(
+            [
+                "- 正式 production scope 僅為 Histologic_Type；全 reference DxItems 是交付覆蓋診斷。",
+                "- Exact Text 與 DxResultCls 分開發布；數值以非數值識別欄位獨立配對，不以 exact-text 命中篩選。",
+                "- 正規化只使用確定性文字、標點、大小寫與單位規則，沒有用模型判斷語意近似。",
+            ]
+        )
     elif experiment == "Exp-6":
         lines.extend(
             [
                 "- Golden reference 是稀疏 observed labels；未列出的標籤不視為陰性。",
                 "- BRACS 結果名稱是 pseudo-label agreement，不是病理專家 GT accuracy。",
-                "- Missing、abstention、Unable to confirm 與 unsupported label 分開計數。",
+                "- Pseudo-reference Unable to confirm 是 reference_unverified，排除主要 agreement 分母。",
+                "- Consensus 沒有排序，故只發布 any-hit；consensus Top-1 為 N/A。",
+                "- Missing、abstention、reference_unverified 與 unsupported label 分開計數。",
             ]
         )
     errors = result.get("errors", [])

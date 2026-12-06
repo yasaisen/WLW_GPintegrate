@@ -101,6 +101,21 @@ def _failed_condition_row(k: int, diagnosis: str, reason: str) -> dict[str, Any]
     }
 
 
+def _validated_retrieval_chunks(artifact: Mapping[str, Any], k: int) -> list[dict[str, Any]]:
+    payload = artifact.get("payload", {})
+    raw_chunks = payload.get("chunks", [])
+    if not isinstance(raw_chunks, list) or len(raw_chunks) != k:
+        raise ValueError(f"expected exactly {k} retrieved chunks, got {len(raw_chunks) if isinstance(raw_chunks, list) else 'non-list'}")
+    chunks = sorted(raw_chunks, key=lambda item: item.get("retrieval_rank", 10**9))
+    ranks = [item.get("retrieval_rank") for item in chunks]
+    if ranks != list(range(1, k + 1)):
+        raise ValueError(f"retrieval ranks must be contiguous 1..{k}, got {ranks}")
+    configured_k = payload.get("knowledge_base", {}).get("top_k")
+    if configured_k is not None and int(configured_k) != k:
+        raise ValueError(f"knowledge_base.top_k={configured_k} does not match evaluator k={k}")
+    return [dict(item) for item in chunks]
+
+
 def evaluate_retrieval_and_conditions(
     run_roots: Mapping[int, str | Path],
     mapping_table_path: str | Path,
@@ -126,55 +141,76 @@ def evaluate_retrieval_and_conditions(
     condition_rows_by_k: dict[int, list[dict[str, Any]]] = defaultdict(list)
     criteria_by_class_k: dict[tuple[str, int], dict[tuple[str, str, str], str]] = {}
 
+    representative_case_ids: dict[str, str] = {}
+    representative_errors: list[dict[str, Any]] = []
     for k, raw_root in sorted(run_roots.items()):
         root = Path(raw_root)
         statuses, manifest_errors = manifest_case_status(root)
         for error in manifest_errors:
-            errors.append({"k": k, "metric_code": "B/C", **error})
-        case_dirs = {path.name: path for path in (root / "cases").iterdir() if path.is_dir()}
-        class_to_case: dict[str, str] = {}
-        for case_id, case_dir in case_dirs.items():
+            errors.append({"k": k, "metric_code": "upstream_manifest", **error})
+        case_dirs = {path.name: path for path in sorted((root / "cases").iterdir()) if path.is_dir()}
+        class_to_cases: dict[str, list[str]] = defaultdict(list)
+        for case_id, case_dir in sorted(case_dirs.items()):
             d_path = case_dir / "D_dx_pairs.json"
             if d_path.is_file():
                 try:
-                    class_to_case[case_class(load_artifact(d_path, "D.DxPairs"))] = case_id
+                    class_to_cases[case_class(load_artifact(d_path, "D.DxPairs"))].append(case_id)
                 except Exception as exc:
                     errors.append({"k": k, "case_id": case_id, "status": "invalid_artifact", "reason": str(exc)})
 
         for diagnosis in FIVE_CLASSES:
             query_key = _query_key(diagnosis)
-            case_id = class_to_case.get(diagnosis)
+            candidates = sorted(class_to_cases.get(diagnosis, []))
+            case_id = candidates[0] if len(candidates) == 1 else None
+            representative_reason = None
+            if not candidates:
+                representative_reason = "missing_representative_case"
+            elif len(candidates) > 1:
+                representative_reason = "ambiguous_representative_cases"
+            elif diagnosis in representative_case_ids and representative_case_ids[diagnosis] != case_id:
+                representative_reason = "representative_case_mismatch_across_k"
+                case_id = None
+            elif case_id is not None:
+                representative_case_ids.setdefault(diagnosis, case_id)
+            if representative_reason:
+                representative_errors.append(
+                    {"k": k, "diagnosis": diagnosis, "status": "invalid_artifact", "reason": representative_reason, "candidate_case_ids": candidates}
+                )
             base = {
                 "k": k,
                 "query_key": query_key,
                 "diagnosis": diagnosis,
                 "case_id": case_id,
                 "status": "failed",
+                "manifest_status": statuses.get(case_id) if case_id else None,
+                "retrieval_status": "failed",
+                "generation_status": "failed",
                 "retrieved_n": 0,
                 "judged_n": 0,
                 "missing_judgment_n": 0,
             }
-            if case_id is None or statuses.get(case_id) != "completed":
-                base["failure_reason"] = "query_generation_or_upstream_failed"
+            if case_id is None:
+                base["retrieval_failure_reason"] = representative_reason
+                base["generation_failure_reason"] = representative_reason
                 per_query.append(base)
                 condition_rows_by_k[k].append(
-                    _failed_condition_row(k, diagnosis, "query_generation_or_upstream_failed")
+                    _failed_condition_row(k, diagnosis, representative_reason or "missing_representative_case")
                 )
                 continue
             case_dir = case_dirs[case_id]
+            chunks: list[dict[str, Any]] = []
+            f_artifact: Mapping[str, Any] | None = None
             try:
                 f_artifact = load_artifact(case_dir / "F_chunks.json", "F.Chunks")
-                chunks = sorted(f_artifact["payload"].get("chunks", []), key=lambda item: item.get("retrieval_rank", 10**9))[:k]
+                chunks = _validated_retrieval_chunks(f_artifact, k)
             except Exception as exc:
-                base["failure_reason"] = "invalid_f_chunks"
-                per_query.append(base)
-                condition_rows_by_k[k].append(
-                    _failed_condition_row(k, diagnosis, "invalid_f_chunks")
-                )
+                base["retrieval_failure_reason"] = "missing_or_invalid_f_chunks"
                 errors.append({"k": k, "case_id": case_id, "status": "invalid_artifact", "reason": str(exc)})
-                continue
-
-            token_limit = f_artifact.get("payload", {}).get("knowledge_base", {}).get("max_tokens")
+            token_limit = (
+                f_artifact.get("payload", {}).get("knowledge_base", {}).get("max_tokens")
+                if f_artifact is not None
+                else None
+            )
 
             grades: list[int | None] = []
             stable_hashes: list[str] = []
@@ -221,7 +257,8 @@ def evaluate_retrieval_and_conditions(
                     }
                 )
 
-            complete = len(chunks) == k and all(grade is not None for grade in grades)
+            retrieval_valid = len(chunks) == k
+            complete = retrieval_valid and all(grade is not None for grade in grades)
             positive_ranks = [rank for rank, grade in enumerate(grades, start=1) if grade is not None and grade >= 1]
             hit = int(bool(positive_ranks)) if complete else None
             strong_hit = int(any(grade == 2 for grade in grades)) if complete else None
@@ -231,7 +268,8 @@ def evaluate_retrieval_and_conditions(
                 ndcg = _ndcg_at_k(grades, judged_pool.get(query_key, []), k)
             base.update(
                 {
-                    "status": "evaluated" if complete else "missing_judgment",
+                    "status": "evaluated" if complete else ("missing_judgment" if retrieval_valid else "failed"),
+                    "retrieval_status": "evaluated" if complete else ("missing_judgment" if retrieval_valid else "failed"),
                     "retrieved_n": len(chunks),
                     "judged_n": sum(grade is not None for grade in grades),
                     "missing_judgment_n": sum(grade is None for grade in grades),
@@ -256,80 +294,67 @@ def evaluate_retrieval_and_conditions(
                     ),
                 }
             )
-            per_query.append(base)
 
             g_path = case_dir / "G_queries.json"
             if not g_path.is_file():
-                condition_rows_by_k[k].append(
-                    _failed_condition_row(k, diagnosis, "missing_g_queries")
-                )
-                continue
-            try:
-                criteria, criteria_error = _extract_generated_criteria(load_artifact(g_path, "G.VisualAttributeQueries"))
-            except Exception as exc:
-                criteria, criteria_error = None, f"invalid_g_queries:{exc}"
-            reference = criteria_reference.get(diagnosis)
-            if criteria is None or reference is None:
-                condition_rows_by_k[k].append(
-                    _failed_condition_row(k, diagnosis, criteria_error or "missing_reference")
-                )
-                continue
-            predicted = _flatten_conditions(criteria)
-            expected = _flatten_conditions(reference)
-            criteria_by_class_k[(diagnosis, k)] = predicted
-            missing = set(expected) - set(predicted)
-            extras = set(predicted) - set(expected)
-            pairs: list[tuple[str, str]] = []
-            correct = 0
-            binary_tp = binary_fp = binary_fn = 0
-            must_denominator = must_hits = polarity_conflicts = 0
-            for key, reference_label in expected.items():
-                prediction_label = predicted.get(key, "__MISSING__")
-                if prediction_label in CONDITION_LABELS:
-                    pairs.append((reference_label, prediction_label))
-                    condition_pairs_by_k[k].append((reference_label, prediction_label))
-                correct += prediction_label == reference_label
-                ref_info = reference_label in INFORMATIVE_LABELS
-                pred_info = prediction_label in INFORMATIVE_LABELS
-                binary_tp += ref_info and pred_info
-                binary_fp += (not ref_info) and pred_info
-                binary_fn += ref_info and (not pred_info)
-                if reference_label in MUST_LABELS:
-                    must_denominator += 1
-                    must_hits += prediction_label == reference_label
-                    polarity_conflicts += {reference_label, prediction_label} == MUST_LABELS
-                per_option.append(
-                    {
+                condition_row = _failed_condition_row(k, diagnosis, "missing_g_queries")
+            else:
+                try:
+                    criteria, criteria_error = _extract_generated_criteria(load_artifact(g_path, "G.VisualAttributeQueries"))
+                except Exception as exc:
+                    criteria, criteria_error = None, f"invalid_g_queries:{exc}"
+                reference = criteria_reference.get(diagnosis)
+                if criteria is None or reference is None:
+                    condition_row = _failed_condition_row(k, diagnosis, criteria_error or "missing_reference")
+                else:
+                    predicted = _flatten_conditions(criteria)
+                    expected = _flatten_conditions(reference)
+                    criteria_by_class_k[(diagnosis, k)] = predicted
+                    missing = set(expected) - set(predicted)
+                    extras = set(predicted) - set(expected)
+                    correct = 0
+                    binary_tp = binary_fp = binary_fn = 0
+                    must_denominator = must_hits = polarity_conflicts = 0
+                    for key, reference_label in expected.items():
+                        prediction_label = predicted.get(key, "__MISSING__")
+                        if prediction_label in CONDITION_LABELS:
+                            condition_pairs_by_k[k].append((reference_label, prediction_label))
+                        correct += prediction_label == reference_label
+                        ref_info = reference_label in INFORMATIVE_LABELS
+                        pred_info = prediction_label in INFORMATIVE_LABELS
+                        binary_tp += ref_info and pred_info
+                        binary_fp += (not ref_info) and pred_info
+                        binary_fn += ref_info and (not pred_info)
+                        if reference_label in MUST_LABELS:
+                            must_denominator += 1
+                            must_hits += prediction_label == reference_label
+                            polarity_conflicts += {reference_label, prediction_label} == MUST_LABELS
+                        per_option.append(
+                            {"k": k, "diagnosis": diagnosis, "category": key[0], "attribute": key[1], "option": key[2], "reference": reference_label, "prediction": prediction_label, "exact": prediction_label == reference_label}
+                        )
+                    binary = prf(int(binary_tp), int(binary_fp), int(binary_fn))
+                    condition_row = {
                         "k": k,
                         "diagnosis": diagnosis,
-                        "category": key[0],
-                        "attribute": key[1],
-                        "option": key[2],
-                        "reference": reference_label,
-                        "prediction": prediction_label,
-                        "exact": prediction_label == reference_label,
+                        "status": "evaluated" if not missing and not extras else "invalid_artifact",
+                        "option_count_expected": len(expected),
+                        "option_count_prediction": len(predicted),
+                        "missing_option_count": len(missing),
+                        "extra_option_count": len(extras),
+                        "exact_accuracy": correct / len(expected) if expected else None,
+                        "informative_precision": binary["precision"],
+                        "informative_recall": binary["recall"],
+                        "informative_f1": binary["f1"],
+                        "must_recall": must_hits / must_denominator if must_denominator else None,
+                        "polarity_conflict_rate": polarity_conflicts / must_denominator if must_denominator else None,
+                        "not_mentioned_rate": sum(label == "Not_Mentioned" for label in predicted.values()) / len(expected) if expected else None,
+                        "informative_rate": sum(label in INFORMATIVE_LABELS for label in predicted.values()) / len(expected) if expected else None,
                     }
-                )
-            binary = prf(int(binary_tp), int(binary_fp), int(binary_fn))
-            condition_rows_by_k[k].append(
-                {
-                    "k": k,
-                    "diagnosis": diagnosis,
-                    "status": "evaluated" if not missing and not extras else "invalid_artifact",
-                    "option_count_expected": len(expected),
-                    "option_count_prediction": len(predicted),
-                    "missing_option_count": len(missing),
-                    "extra_option_count": len(extras),
-                    "exact_accuracy": correct / len(expected) if expected else None,
-                    "informative_precision": binary["precision"],
-                    "informative_recall": binary["recall"],
-                    "informative_f1": binary["f1"],
-                    "must_recall": must_hits / must_denominator if must_denominator else None,
-                    "polarity_conflict_rate": polarity_conflicts / must_denominator if must_denominator else None,
-                    "not_mentioned_rate": sum(label == "Not_Mentioned" for label in predicted.values()) / len(expected) if expected else None,
-                    "informative_rate": sum(label in INFORMATIVE_LABELS for label in predicted.values()) / len(expected) if expected else None,
-                }
-            )
+            condition_rows_by_k[k].append(condition_row)
+            base["generation_status"] = condition_row["status"]
+            if condition_row["status"] != "evaluated":
+                base["generation_failure_reason"] = condition_row.get("reason") or condition_row["status"]
+            per_query.append(base)
 
     k_comparison: list[dict[str, Any]] = []
     for diagnosis in FIVE_CLASSES:
@@ -349,27 +374,36 @@ def evaluate_retrieval_and_conditions(
             )
 
     metrics: dict[str, dict[str, Any]] = {}
+    judgments_human_verified = judgment_document.get("human_verified") is True
+    judgment_union_verified = (
+        judgment_document.get("pool_scope", {}).get("is_exp4_k3_k5_k7_union_verified") is True
+    )
     for k in sorted(run_roots):
         query_rows = [row for row in per_query if row["k"] == k]
         complete_rows = [row for row in query_rows if row.get("content_metrics_complete")]
         all_content_complete = len(complete_rows) == len(FIVE_CLASSES)
+        official_content_ready = all_content_complete and judgments_human_verified and judgment_union_verified
         for field, name in (("content_hit", "hit"), ("strong_hit", "strong_hit"), ("reciprocal_rank", "mrr"), ("ndcg", "ndcg")):
             all_values_defined = all(row.get(field) is not None for row in complete_rows)
             value = (
                 finite_mean(row.get(field) for row in complete_rows)
-                if all_content_complete and all_values_defined
+                if official_content_ready and all_values_defined
                 else None
             )
             null_reason = None
             if not all_content_complete:
-                null_reason = "incomplete_query_judgment_or_failed_query"
+                null_reason = "incomplete_query_judgment_or_failed_retrieval"
+            elif not judgments_human_verified:
+                null_reason = "relevance_judgments_not_human_verified"
+            elif not judgment_union_verified:
+                null_reason = "retrieval_union_pool_not_verified"
             elif not all_values_defined:
                 null_reason = "undefined_query_metric_zero_idcg" if field == "ndcg" else "undefined_query_metric"
             metrics[f"B.{name}_at_{k}"] = metric_record(
                 f"B.{name}_at_{k}", value, aggregation="five_query_macro", eligible_n=len(complete_rows), total_n=len(FIVE_CLASSES),
                 null_reason=null_reason,
             )
-        available_query_rows = [row for row in query_rows if row.get("status") != "failed"]
+        available_query_rows = [row for row in query_rows if row.get("retrieval_status") != "failed"]
         for field, name, unit in (
             ("category_hit", "category_hit", "fraction"),
             ("preferred_section_hit", "preferred_section_hit", "fraction"),
@@ -389,13 +423,25 @@ def evaluate_retrieval_and_conditions(
         metrics[f"B.strong_relevant_chunk_count_at_{k}"] = metric_record(
             f"B.strong_relevant_chunk_count_at_{k}",
             finite_mean(row.get("strong_relevant_chunk_count") for row in complete_rows)
-            if all_content_complete
+            if official_content_ready
             else None,
             aggregation="five_query_macro",
             unit="chunks_per_query",
             eligible_n=len(complete_rows),
             total_n=len(FIVE_CLASSES),
-            null_reason=None if all_content_complete else "incomplete_query_judgment_or_failed_query",
+            null_reason=(
+                None
+                if official_content_ready
+                else (
+                    "incomplete_query_judgment_or_failed_retrieval"
+                    if not all_content_complete
+                    else (
+                        "relevance_judgments_not_human_verified"
+                        if not judgments_human_verified
+                        else "retrieval_union_pool_not_verified"
+                    )
+                )
+            ),
         )
         # Every main query is an attempted C evaluation. Generation failures score zero;
         # malformed option sets retain their explicit missing-option penalties.
@@ -406,15 +452,32 @@ def evaluate_retrieval_and_conditions(
         metrics[f"C.informative_f1_at_{k}"] = metric_record(
             f"C.informative_f1_at_{k}", finite_mean(row.get("informative_f1") for row in c_rows), aggregation="attempted_diagnosis_macro", eligible_n=len(c_rows), total_n=len(FIVE_CLASSES), null_reason="no_attempted_generated_criteria"
         )
+        for field, name, aggregation in (
+            ("must_recall", "must_recall", "attempted_diagnosis_macro"),
+            ("polarity_conflict_rate", "polarity_conflict_rate", "generated_diagnosis_macro"),
+            ("not_mentioned_rate", "not_mentioned_rate", "generated_diagnosis_macro"),
+        ):
+            usable = [row.get(field) for row in c_rows if row.get(field) is not None]
+            metrics[f"C.{name}_at_{k}"] = metric_record(
+                f"C.{name}_at_{k}",
+                finite_mean(usable),
+                aggregation=aggregation,
+                eligible_n=len(usable),
+                total_n=len(FIVE_CLASSES),
+                null_reason="no_eligible_generated_criteria",
+            )
 
     condition_rows = [row for k in sorted(condition_rows_by_k) for row in condition_rows_by_k[k]]
-    status_counts = dict(Counter(row["status"] for row in per_query))
+    retrieval_status_counts = dict(Counter(row["retrieval_status"] for row in per_query))
+    generation_status_counts = dict(Counter(row["generation_status"] for row in per_query))
     return {
         "summary": {
             "experiment_id": "Exp-4",
             "cohort": {"expected_query_k_pairs": 15, "observed_query_k_pairs": len(per_query), "unique_main_queries": 5},
             "metrics": metrics,
-            "status_counts": status_counts,
+            "status_counts": retrieval_status_counts,
+            "retrieval_status_counts": retrieval_status_counts,
+            "generation_status_counts": generation_status_counts,
             "judgment_status": {
                 "status": judgment_document.get("status"),
                 "human_verified": judgment_document.get("human_verified"),
@@ -431,7 +494,13 @@ def evaluate_retrieval_and_conditions(
             "condition_confusion_by_k": {str(k): confusion_matrix(CONDITION_LABELS, pairs) for k, pairs in condition_pairs_by_k.items()},
             "preferred_sections": sorted(preferred_sections),
             "preferred_section_is_not_relevance_grade": True,
+            "representative_case_ids": representative_case_ids,
+            "content_metric_release_gate": {
+                "requires_all_five_queries_judged": True,
+                "requires_human_verified": True,
+                "requires_exp4_k3_k5_k7_union_verified": True,
+            },
         },
-        "errors": errors + [row for row in per_chunk if row["judgment_status"] == "missing_judgment"],
+        "errors": errors + representative_errors + [row for row in per_chunk if row["judgment_status"] == "missing_judgment"],
     }
 

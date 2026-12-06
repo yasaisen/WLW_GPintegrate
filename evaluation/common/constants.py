@@ -37,6 +37,7 @@ STATUS_VALUES = (
     "unsupported",
     "upstream_unreachable",
     "no_gt",
+    "reference_unverified",
     "not_applicable",
     "failed",
     "invalid_artifact",
