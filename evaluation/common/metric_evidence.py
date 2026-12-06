@@ -1,0 +1,679 @@
+from __future__ import annotations
+
+import math
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+import numpy as np
+from shapely.geometry.base import BaseGeometry
+
+from .artifacts import (
+    case_directories,
+    clee_score,
+    dx_pair_id,
+    identity_set_hash,
+    is_selected,
+    iter_rois,
+    load_artifact,
+    manifest_case_status,
+    roi_index,
+    selection_status,
+    validate_clee_crosscheck,
+)
+from .constants import COVERAGE_THRESHOLDS, FIVE_CLASSES, HIT_THRESHOLDS, SEED, SEVEN_CLASSES, TOP_K
+from .geometry import best_overlap, coverage, geometry_from_level0, geometry_from_roi, overlap_metrics, union_geometries
+from .gt_loaders import BracsCase, ReferenceROI, load_bracs
+from .io_utils import metric_record, read_csv
+from .statistics import finite_mean, paired_bootstrap, percentiles, safe_ratio
+
+
+@dataclass(frozen=True)
+class PredictionGeometry:
+    roi_id: str
+    wsi_key: str
+    geometry: BaseGeometry
+    area: float
+
+
+@dataclass(frozen=True)
+class ReferenceGeometry:
+    reference: ReferenceROI
+    geometry: BaseGeometry
+
+
+class CoverageOracle:
+    """Exact target coverage with a fast path for non-overlapping proposal intersections."""
+
+    def __init__(self, predictions: Mapping[str, PredictionGeometry], targets: list[ReferenceGeometry]):
+        self.targets = targets
+        self.intersections: list[dict[str, BaseGeometry]] = []
+        self.disjoint: list[bool] = []
+        self.iogt: dict[str, list[float]] = defaultdict(list)
+        for target_index, target in enumerate(targets):
+            current: dict[str, BaseGeometry] = {}
+            for roi_id, prediction in predictions.items():
+                if prediction.wsi_key != target.reference.wsi_key or not prediction.geometry.intersects(target.geometry):
+                    continue
+                intersection = prediction.geometry.intersection(target.geometry)
+                if not intersection.is_empty and intersection.area > 0:
+                    current[roi_id] = intersection
+            self.intersections.append(current)
+            geometries = list(current.values())
+            if geometries:
+                merged = union_geometries(geometries)
+                summed = sum(geometry.area for geometry in geometries)
+                self.disjoint.append(merged is not None and abs(summed - merged.area) <= max(1e-6, merged.area * 1e-10))
+            else:
+                self.disjoint.append(True)
+            for roi_id in predictions:
+                while len(self.iogt[roi_id]) <= target_index:
+                    self.iogt[roi_id].append(0.0)
+                geometry = current.get(roi_id)
+                if geometry is not None:
+                    self.iogt[roi_id][target_index] = float(geometry.area / target.geometry.area)
+
+    def coverage(self, ids: Iterable[str]) -> float:
+        selected = set(ids)
+        values: list[float] = []
+        for target, intersections, disjoint in zip(self.targets, self.intersections, self.disjoint):
+            geometries = [geometry for roi_id, geometry in intersections.items() if roi_id in selected]
+            if not geometries:
+                values.append(0.0)
+            elif disjoint:
+                values.append(float(sum(geometry.area for geometry in geometries) / target.geometry.area))
+            else:
+                merged = union_geometries(geometries)
+                values.append(float(merged.area / target.geometry.area) if merged is not None else 0.0)
+        return finite_mean(values) or 0.0
+
+    def single_hit(self, ids: Iterable[str], threshold: float) -> int:
+        return int(any(any(value >= threshold for value in self.iogt.get(roi_id, [])) for roi_id in ids))
+
+
+def _wsi_key(stain: Mapping[str, Any]) -> str:
+    return Path(str(stain.get("filename") or stain.get("filepath") or "")).name.casefold()
+
+
+def _prediction_geometries(artifact: Mapping[str, Any]) -> tuple[dict[str, PredictionGeometry], list[dict[str, Any]]]:
+    result: dict[str, PredictionGeometry] = {}
+    errors: list[dict[str, Any]] = []
+    for stain, roi in iter_rois(artifact):
+        roi_id = str(roi.get("roi_id") or "")
+        parsed = geometry_from_roi(roi)
+        if parsed.geometry is None:
+            errors.append({"roi_id": roi_id, "status": "invalid_geometry", "reason": parsed.error})
+            continue
+        if parsed.repaired or parsed.error:
+            errors.append({"roi_id": roi_id, "status": "geometry_repaired_or_fallback", "geometry_source": parsed.source, "reason": parsed.error})
+        result[roi_id] = PredictionGeometry(roi_id, _wsi_key(stain), parsed.geometry, float(parsed.geometry.area))
+    return result, errors
+
+
+def _reference_geometries(case: BracsCase) -> tuple[list[ReferenceGeometry], list[dict[str, Any]]]:
+    result: list[ReferenceGeometry] = []
+    errors: list[dict[str, Any]] = []
+    for reference in case.rois:
+        parsed = geometry_from_level0(reference.level0_info)
+        if parsed.geometry is None:
+            errors.append({"case_id": case.case_id, "reference_roi_id": reference.roi_id, "status": "invalid_gt_geometry", "reason": parsed.error})
+            continue
+        if parsed.repaired or parsed.error:
+            errors.append({"case_id": case.case_id, "reference_roi_id": reference.roi_id, "status": "gt_geometry_repaired_or_fallback", "geometry_source": parsed.source, "reason": parsed.error})
+        result.append(ReferenceGeometry(reference, parsed.geometry))
+    return result, errors
+
+
+def _unions(ids: Iterable[str], predictions: Mapping[str, PredictionGeometry]) -> dict[str, BaseGeometry]:
+    grouped: dict[str, list[BaseGeometry]] = defaultdict(list)
+    for roi_id in ids:
+        prediction = predictions.get(roi_id)
+        if prediction is not None:
+            grouped[prediction.wsi_key].append(prediction.geometry)
+    return {wsi: merged for wsi, geometries in grouped.items() if (merged := union_geometries(geometries)) is not None}
+
+
+def _reference_measurements(
+    references: list[ReferenceGeometry],
+    stage_ids: Mapping[str, set[str]],
+    predictions: Mapping[str, PredictionGeometry],
+) -> list[dict[str, Any]]:
+    stage_unions = {stage: _unions(ids, predictions) for stage, ids in stage_ids.items()}
+    by_wsi = {
+        stage: defaultdict(list)
+        for stage in stage_ids
+    }
+    for stage, ids in stage_ids.items():
+        for roi_id in ids:
+            prediction = predictions.get(roi_id)
+            if prediction is not None:
+                by_wsi[stage][prediction.wsi_key].append(prediction.geometry)
+    rows: list[dict[str, Any]] = []
+    for item in references:
+        row = {
+            "reference_roi_id": item.reference.roi_id,
+            "reference_class": item.reference.roi_class,
+            "wsi_key": item.reference.wsi_key,
+            "reference_area": float(item.geometry.area),
+        }
+        for stage in stage_ids:
+            union = stage_unions[stage].get(item.reference.wsi_key)
+            row[f"coverage_{stage.lower()}"] = coverage(union, item.geometry)
+            best = best_overlap(by_wsi[stage].get(item.reference.wsi_key, []), item.geometry)
+            row[f"best_iogt_{stage.lower()}"] = best["iogt"]
+            row[f"best_iou_{stage.lower()}"] = best["iou"]
+            row[f"best_iop_{stage.lower()}"] = best["iop"]
+        rows.append(row)
+    return rows
+
+
+def _target_mean(rows: list[dict[str, Any]], case_class: str, field: str) -> float | None:
+    return finite_mean(row.get(field) for row in rows if row["reference_class"] == case_class)
+
+
+def _other_mean(rows: list[dict[str, Any]], case_class: str, field: str) -> float | None:
+    return finite_mean(row.get(field) for row in rows if row["reference_class"] != case_class)
+
+
+def _case_hit(rows: list[dict[str, Any]], case_class: str, stage: str, threshold: float, mode: str) -> int:
+    field = f"best_iogt_{stage}" if mode == "single" else f"coverage_{stage}"
+    return int(any(row[field] >= threshold for row in rows if row["reference_class"] == case_class))
+
+
+def _coverage_for_ids(
+    ids: Iterable[str], predictions: Mapping[str, PredictionGeometry], targets: list[ReferenceGeometry], oracle: CoverageOracle | None = None
+) -> float:
+    if oracle is not None:
+        return oracle.coverage(ids)
+    unions = _unions(ids, predictions)
+    return finite_mean(coverage(unions.get(item.reference.wsi_key), item.geometry) for item in targets) or 0.0
+
+
+def _single_hit_for_ids(
+    ids: Iterable[str], predictions: Mapping[str, PredictionGeometry], targets: list[ReferenceGeometry], threshold: float, oracle: CoverageOracle | None = None
+) -> int:
+    if oracle is not None:
+        return oracle.single_hit(ids, threshold)
+    for roi_id in ids:
+        prediction = predictions.get(roi_id)
+        if prediction is None:
+            continue
+        for target in targets:
+            if prediction.wsi_key == target.reference.wsi_key and overlap_metrics(prediction.geometry, target.geometry)["iogt"] >= threshold:
+                return 1
+    return 0
+
+
+def _random_baseline(
+    *,
+    pool_ids: list[str],
+    budget: int,
+    predictions: Mapping[str, PredictionGeometry],
+    targets: list[ReferenceGeometry],
+    repetitions: int,
+    seed: int,
+    area_targets: list[float] | None = None,
+    oracle: CoverageOracle | None = None,
+) -> dict[str, Any]:
+    usable = sorted({roi_id for roi_id in pool_ids if roi_id in predictions})
+    budget = min(max(0, budget), len(usable))
+    rng = np.random.default_rng(seed)
+    hits: dict[float, list[int]] = {threshold: [] for threshold in HIT_THRESHOLDS}
+    coverages: list[float] = []
+    match_failures = 0
+    area_bin_members: dict[int, list[str]] = {}
+    area_target_bins: list[int] = []
+    if area_targets and usable:
+        log_areas = np.asarray([math.log(max(predictions[roi_id].area, 1.0)) for roi_id in usable])
+        edges = np.unique(np.quantile(log_areas, np.linspace(0, 1, 6)))
+        for roi_id, log_area in zip(usable, log_areas):
+            area_bin_members.setdefault(int(np.searchsorted(edges[1:-1], log_area, side="right")), []).append(roi_id)
+        area_target_bins = [
+            int(np.searchsorted(edges[1:-1], math.log(max(area, 1.0)), side="right"))
+            for area in area_targets[:budget]
+        ]
+    for _ in range(repetitions):
+        if budget == 0:
+            selected: list[str] = []
+        elif area_targets:
+            available = {bin_id: list(ids) for bin_id, ids in area_bin_members.items()}
+            for ids in available.values():
+                rng.shuffle(ids)
+            selected = []
+            target_bins = list(area_target_bins)
+            rng.shuffle(target_bins)
+            for target_bin in target_bins:
+                nonempty = [bin_id for bin_id, ids in available.items() if ids]
+                if not nonempty:
+                    match_failures += 1
+                    break
+                chosen_bin = min(nonempty, key=lambda bin_id: (abs(bin_id - target_bin), bin_id))
+                selected.append(available[chosen_bin].pop())
+        else:
+            selected = [usable[index] for index in rng.choice(len(usable), size=budget, replace=False)] if budget else []
+        for threshold in HIT_THRESHOLDS:
+            hits[threshold].append(_single_hit_for_ids(selected, predictions, targets, threshold, oracle))
+        coverages.append(_coverage_for_ids(selected, predictions, targets, oracle))
+    return {
+        "pool_n": len(usable),
+        "budget": budget,
+        "repetitions": repetitions,
+        "hit_mean": {str(threshold): float(np.mean(values)) for threshold, values in hits.items()},
+        "hit_ci_95": {str(threshold): [float(np.percentile(values, 2.5)), float(np.percentile(values, 97.5))] for threshold, values in hits.items()},
+        "coverage_mean": float(np.mean(coverages)) if coverages else None,
+        "coverage_ci_95": [float(np.percentile(coverages, 2.5)), float(np.percentile(coverages, 97.5))] if coverages else None,
+        "area_match_failures": match_failures,
+        "area_matching_method": "five_log_area_quantile_bins" if area_targets else None,
+    }
+
+
+def _reference_class_concentration(
+    selected_ids: set[str], predictions: Mapping[str, PredictionGeometry], references: list[ReferenceGeometry], case_class: str
+) -> dict[str, float | None]:
+    selected_by_wsi = _unions(selected_ids, predictions)
+    target_by_wsi: dict[str, BaseGeometry] = {}
+    other_by_wsi: dict[str, BaseGeometry] = {}
+    for wsi in {item.reference.wsi_key for item in references}:
+        target = union_geometries(item.geometry for item in references if item.reference.wsi_key == wsi and item.reference.roi_class == case_class)
+        other = union_geometries(item.geometry for item in references if item.reference.wsi_key == wsi and item.reference.roi_class != case_class)
+        if target is not None:
+            target_by_wsi[wsi] = target
+        if other is not None:
+            other_by_wsi[wsi] = other
+    target_area = other_area = conflict_area = selected_area = 0.0
+    for wsi, selected in selected_by_wsi.items():
+        selected_area += selected.area
+        target = target_by_wsi.get(wsi)
+        other = other_by_wsi.get(wsi)
+        conflict = target.intersection(other) if target is not None and other is not None else None
+        if conflict is not None:
+            conflict_area += selected.intersection(conflict).area
+        clear_target = target.difference(other) if target is not None and other is not None else target
+        clear_other = other.difference(target) if target is not None and other is not None else other
+        target_area += selected.intersection(clear_target).area if clear_target is not None else 0.0
+        other_area += selected.intersection(clear_other).area if clear_other is not None else 0.0
+    denominator = target_area + other_area
+    return {
+        "reference_class_concentration": target_area / denominator if denominator else None,
+        "target_reference_overlap_area": target_area,
+        "other_class_reference_overlap_area": other_area,
+        "annotation_conflict_area": conflict_area,
+        "unannotated_area": max(0.0, selected_area - target_area - other_area - conflict_area),
+    }
+
+
+def evaluate_evidence_pipeline(
+    *,
+    experiment_id: str,
+    run_root: str | Path,
+    bracs_reference_path: str | Path,
+    random_repetitions: int = 1000,
+) -> dict[str, Any]:
+    if experiment_id not in {"Exp-1", "Exp-2", "Exp-3"}:
+        raise ValueError(f"Unsupported evidence experiment: {experiment_id}")
+    has_matching = experiment_id != "Exp-3"
+    root = Path(run_root)
+    bracs = load_bracs(bracs_reference_path)
+    statuses, manifest_errors = manifest_case_status(root, require_hpc=True)
+    case_dirs = case_directories(root)
+    per_case: list[dict[str, Any]] = []
+    per_reference: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = [{"metric_code": "F/G/H", **item} for item in manifest_errors]
+    e_result = None
+    if has_matching:
+        from .metric_attributes import evaluate_candidate_extraction
+
+        e_result = evaluate_candidate_extraction(root)
+        errors.extend(e_result["errors"])
+    shared_hashes: dict[str, str] = {}
+    effective_matching_policy: str | None = None
+
+    for case_id, gt_case in sorted(bracs.items()):
+        row: dict[str, Any] = {
+            "case_id": case_id,
+            "class": gt_case.case_class,
+            "pipeline_status": statuses.get(case_id, "failed"),
+            "status": "failed",
+            "n_gt": len(gt_case.rois),
+            "n_target_gt": len(gt_case.target_rois),
+            "n_other_gt": len(gt_case.other_rois),
+        }
+        case_dir = case_dirs.get(case_id)
+        if case_dir is None or statuses.get(case_id) != "completed":
+            row["failure_reason"] = "missing_or_incomplete_hpc_case"
+            per_case.append(row)
+            continue
+        try:
+            d_artifact = load_artifact(case_dir / "D_dx_pairs.json", "D.DxPairs")
+            e_artifact = load_artifact(case_dir / "E_rois.json", "E.ROIs")
+            h_name = "H_matches.json" if has_matching else "H_ce_direct.json"
+            h_artifact = load_artifact(case_dir / h_name, "H.MatchedROIs")
+            i_artifact = load_artifact(case_dir / "I_selected_rois.json", "I.CLEESelectedROIs")
+        except Exception as exc:
+            row["status"] = "invalid_artifact"
+            row["failure_reason"] = str(exc)
+            errors.append({"case_id": case_id, "status": "invalid_artifact", "reason": str(exc)})
+            per_case.append(row)
+            continue
+        if has_matching and effective_matching_policy is None:
+            policy = (
+                h_artifact.get("payload", {})
+                .get("reference_versions", {})
+                .get("visual_matching_filter", {})
+                .get("selection_policy")
+            )
+            effective_matching_policy = str(policy) if policy else "unknown_from_artifact"
+        target_dx_id = dx_pair_id(d_artifact)
+        e_index = roi_index(e_artifact)
+        h_index = roi_index(h_artifact)
+        i_index = roi_index(i_artifact)
+        if set(h_index) != set(e_index) or set(i_index) != set(e_index):
+            errors.append({"case_id": case_id, "status": "invalid_artifact", "reason": "roi_identity_set_mismatch_across_stages"})
+        shared_hashes[case_id] = identity_set_hash(e_artifact)
+        predictions, geometry_errors = _prediction_geometries(e_artifact)
+        for error in geometry_errors:
+            errors.append({"case_id": case_id, **error})
+        references, reference_errors = _reference_geometries(gt_case)
+        errors.extend(reference_errors)
+        target_references = [item for item in references if item.reference.roi_class == gt_case.case_class]
+        if not target_references:
+            row.update(status="no_gt", failure_reason="no_valid_target_reference_geometry")
+            per_case.append(row)
+            continue
+
+        f_ids = set(e_index)
+        g_ids = (
+            {roi_id for roi_id, (_, roi) in h_index.items() if is_selected(roi, "visual_attributes_matching_filter", target_dx_id)}
+            if has_matching
+            else set()
+        )
+        h_ids = {roi_id for roi_id, (_, roi) in i_index.items() if is_selected(roi, "clee", target_dx_id)}
+        submitted_ids = {
+            roi_id
+            for roi_id, (_, roi) in i_index.items()
+            if selection_status(roi, "clee", target_dx_id) in {"selected", "rejected"}
+        }
+        for roi_id, (_, roi) in i_index.items():
+            crosscheck = validate_clee_crosscheck(roi, target_dx_id)
+            if crosscheck and crosscheck != "missing_clee_event":
+                errors.append({"case_id": case_id, "roi_id": roi_id, "status": "invalid_artifact", "reason": crosscheck})
+        if has_matching and not h_ids.issubset(g_ids):
+            errors.append({"case_id": case_id, "status": "invalid_artifact", "reason": "H_not_subset_of_G"})
+        if not h_ids.issubset(f_ids) or (has_matching and not g_ids.issubset(f_ids)):
+            errors.append({"case_id": case_id, "status": "invalid_artifact", "reason": "stage_subset_invariant_violation"})
+
+        stage_ids = {"F": f_ids, "H": h_ids}
+        if has_matching:
+            stage_ids["G"] = g_ids
+        measurements = _reference_measurements(references, stage_ids, predictions)
+        for measurement in measurements:
+            per_reference.append({"case_id": case_id, "case_class": gt_case.case_class, **measurement})
+
+        row.update(
+            {
+                "status": "evaluated",
+                "n_f": len(f_ids),
+                "n_f_valid_geometry": sum(roi_id in predictions for roi_id in f_ids),
+                "n_g": len(g_ids) if has_matching else None,
+                "n_submitted_to_clee": len(submitted_ids),
+                "n_selected_native": len(h_ids),
+                "selection_rate_h": len(h_ids) / len(submitted_ids) if submitted_ids else None,
+                "coverage_f_all": finite_mean(item["coverage_f"] for item in measurements),
+                "coverage_f_target": _target_mean(measurements, gt_case.case_class, "coverage_f"),
+                "coverage_f_other": _other_mean(measurements, gt_case.case_class, "coverage_f"),
+                "coverage_h_target": _target_mean(measurements, gt_case.case_class, "coverage_h"),
+                "h_retention_given_f": safe_ratio(_target_mean(measurements, gt_case.case_class, "coverage_h") or 0.0, _target_mean(measurements, gt_case.case_class, "coverage_f") or 0.0)[0],
+            }
+        )
+        for threshold in COVERAGE_THRESHOLDS:
+            target_rows = [item for item in measurements if item["reference_class"] == gt_case.case_class]
+            row[f"f_target_reference_hit_rate_{threshold}"] = finite_mean(int(item["coverage_f"] >= threshold) for item in target_rows)
+            row[f"f_all_reference_hit_rate_{threshold}"] = finite_mean(int(item["coverage_f"] >= threshold) for item in measurements)
+        for threshold in HIT_THRESHOLDS:
+            row[f"h_case_hit_single_iogt_{threshold}"] = _case_hit(measurements, gt_case.case_class, "h", threshold, "single")
+            row[f"h_case_hit_union_iogt_{threshold}"] = _case_hit(measurements, gt_case.case_class, "h", threshold, "union")
+
+        if has_matching:
+            coverage_f = _target_mean(measurements, gt_case.case_class, "coverage_f") or 0.0
+            coverage_g = _target_mean(measurements, gt_case.case_class, "coverage_g") or 0.0
+            other_f = _other_mean(measurements, gt_case.case_class, "coverage_f") or 0.0
+            other_g = _other_mean(measurements, gt_case.case_class, "coverage_g") or 0.0
+            row.update(
+                {
+                    "candidate_retention_g": len(g_ids) / len(f_ids) if f_ids else None,
+                    "candidate_reduction_g": 1 - len(g_ids) / len(f_ids) if f_ids else None,
+                    "coverage_g_target": coverage_g,
+                    "coverage_g_other": other_g,
+                    "cer_g_given_f_target": coverage_g / coverage_f if coverage_f else None,
+                    "cer_g_given_f_other": other_g / other_f if other_f else None,
+                    "h_retention_given_g": (row["coverage_h_target"] or 0.0) / coverage_g if coverage_g else None,
+                    "g_status": "upstream_unreachable" if not coverage_f else ("empty_prediction" if not g_ids else "evaluated"),
+                }
+            )
+            for threshold in COVERAGE_THRESHOLDS:
+                reachable = [item for item in measurements if item["reference_class"] == gt_case.case_class and item["coverage_f"] >= threshold]
+                row[f"g_reference_hit_retention_{threshold}"] = finite_mean(int(item["coverage_g"] >= threshold) for item in reachable) if reachable else None
+        concentration = _reference_class_concentration(h_ids, predictions, references, gt_case.case_class)
+        row.update(concentration)
+
+        coverage_oracle = CoverageOracle(predictions, target_references)
+
+        scored = [
+            (roi_id, clee_score(roi))
+            for roi_id, (_, roi) in i_index.items()
+            if roi_id in submitted_ids and clee_score(roi) is not None
+        ]
+        scored.sort(key=lambda item: (-float(item[1]), item[0]))
+        row["n_clee_layer0_scores"] = len(scored)
+        row["topk_score_status"] = "available" if len(scored) == len(submitted_ids) else "missing_score_data"
+        for k in TOP_K:
+            selected = {roi_id for roi_id, _ in scored[: min(k, len(scored))]}
+            row[f"h_top{k}_n"] = len(selected)
+            row[f"h_top{k}_insufficient_candidates"] = len(scored) < k
+            for threshold in HIT_THRESHOLDS:
+                row[f"h_top{k}_case_hit_single_iogt_{threshold}"] = _single_hit_for_ids(selected, predictions, target_references, threshold, coverage_oracle) if scored or not submitted_ids else None
+            row[f"h_top{k}_target_coverage"] = _coverage_for_ids(selected, predictions, target_references, coverage_oracle) if scored or not submitted_ids else None
+
+        native_areas = [predictions[roi_id].area for roi_id in h_ids if roi_id in predictions]
+        conditional = _random_baseline(
+            pool_ids=sorted(submitted_ids), budget=len(h_ids), predictions=predictions, targets=target_references,
+            repetitions=random_repetitions, seed=SEED + int(case_id) if case_id.isdigit() else SEED,
+            oracle=coverage_oracle,
+        )
+        system = _random_baseline(
+            pool_ids=sorted(f_ids), budget=len(h_ids), predictions=predictions, targets=target_references,
+            repetitions=random_repetitions, seed=SEED * 2 + (int(case_id) if case_id.isdigit() else 0),
+            oracle=coverage_oracle,
+        )
+        area_matched = _random_baseline(
+            pool_ids=sorted(submitted_ids), budget=len(h_ids), predictions=predictions, targets=target_references,
+            repetitions=random_repetitions, seed=SEED * 3 + (int(case_id) if case_id.isdigit() else 0), area_targets=native_areas, oracle=coverage_oracle,
+        )
+        row["random_baselines"] = {"conditional_random": conditional, "system_random": system, "area_matched_conditional_random": area_matched}
+        for name, baseline in (("conditional_random", conditional), ("system_random", system), ("area_matched_random", area_matched)):
+            for threshold in HIT_THRESHOLDS:
+                expected = baseline["hit_mean"][str(threshold)]
+                observed = row[f"h_case_hit_single_iogt_{threshold}"]
+                row[f"h_{name}_hit_mean_{threshold}"] = expected
+                row[f"h_{name}_delta_{threshold}"] = observed - expected
+                row[f"h_{name}_enrichment_{threshold}"] = observed / expected if expected else None
+            row[f"h_{name}_coverage_mean"] = baseline["coverage_mean"]
+        per_case.append(row)
+
+    metrics = _aggregate_evidence_metrics(per_case, per_reference, has_matching)
+    per_class = _per_class_evidence(per_case, has_matching)
+    status_counts = dict(Counter(row["status"] for row in per_case))
+    details = {
+        "candidate_count_distribution": percentiles(row.get("n_f") for row in per_case),
+        "native_selection_count_distribution": percentiles(row.get("n_selected_native") for row in per_case),
+        "shared_C_artifact_hash": _combined_identity_hash(shared_hashes),
+        "per_case_C_identity_hash": shared_hashes,
+        "stage_subset_contract": "H subset G subset F" if has_matching else "H subset F; CE bridge is not G",
+        "random_seed": SEED,
+        "random_repetitions": random_repetitions,
+    }
+    if e_result is not None:
+        metrics.update(e_result["metrics"])
+        details["E"] = e_result["details"]
+    return {
+        "summary": {
+            "experiment_id": experiment_id,
+            "cohort": {"expected_case_count": 69, "observed_case_count": len(per_case)},
+            "metrics": metrics,
+            "status_counts": status_counts,
+            "effective_matching_policy": effective_matching_policy if has_matching else "not_applicable_ce_bridge",
+        },
+        "per_case": per_case,
+        "per_roi": per_reference,
+        "per_class": per_class,
+        "metric_details": details,
+        "errors": errors,
+        "e_per_roi": e_result["per_roi"] if e_result else [],
+    }
+
+
+def _combined_identity_hash(values: Mapping[str, str]) -> str:
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps(dict(sorted(values.items())), separators=(",", ":")).encode()).hexdigest()
+
+
+def _aggregate_evidence_metrics(
+    rows: list[dict[str, Any]], reference_rows: list[dict[str, Any]], has_matching: bool
+) -> dict[str, dict[str, Any]]:
+    evaluated = [row for row in rows if row.get("status") == "evaluated"]
+    total_n = len(rows)
+    metrics: dict[str, dict[str, Any]] = {}
+    fields = {
+        "F.macro_target_coverage": "coverage_f_target",
+        "F.macro_all_reference_coverage": "coverage_f_all",
+        "H.native_target_coverage": "coverage_h_target",
+        "H.reference_class_concentration": "reference_class_concentration",
+        "H.selection_rate": "selection_rate_h",
+    }
+    if has_matching:
+        fields.update(
+            {
+                "G.candidate_retention": "candidate_retention_g",
+                "G.target_cer_given_f": "cer_g_given_f_target",
+                "G.other_cer_given_f": "cer_g_given_f_other",
+            }
+        )
+    for name, field in fields.items():
+        usable = [row[field] for row in evaluated if row.get(field) is not None]
+        metrics[name] = metric_record(name, finite_mean(usable), aggregation="case_macro", eligible_n=len(usable), total_n=total_n, null_reason="no_eligible_cases")
+    metrics["F.micro_all_reference_coverage"] = metric_record(
+        "F.micro_all_reference_coverage", finite_mean(row.get("coverage_f") for row in reference_rows), aggregation="reference_roi_micro", eligible_n=len(reference_rows), total_n=len(reference_rows), null_reason="no_valid_reference_geometry"
+    )
+    target_reference_rows = [row for row in reference_rows if row.get("reference_class") == row.get("case_class")]
+    metrics["F.micro_target_reference_coverage"] = metric_record(
+        "F.micro_target_reference_coverage", finite_mean(row.get("coverage_f") for row in target_reference_rows), aggregation="target_reference_roi_micro", eligible_n=len(target_reference_rows), total_n=len(target_reference_rows), null_reason="no_valid_target_reference_geometry"
+    )
+    if has_matching:
+        target = metrics["G.target_cer_given_f"]["value"]
+        other = metrics["G.other_cer_given_f"]["value"]
+        metrics["G.reference_class_selectivity_delta"] = metric_record(
+            "G.reference_class_selectivity_delta", target - other if target is not None and other is not None else None, aggregation="difference_of_case_macros", eligible_n=min(metrics["G.target_cer_given_f"]["eligible_n"], metrics["G.other_cer_given_f"]["eligible_n"]), total_n=total_n, null_reason="insufficient_target_or_other_reference_coverage"
+        )
+        pooled_f = sum(float(row.get("coverage_f") or 0.0) for row in target_reference_rows)
+        pooled_g = sum(float(row.get("coverage_g") or 0.0) for row in target_reference_rows)
+        metrics["G.pooled_target_cer_given_f"] = metric_record(
+            "G.pooled_target_cer_given_f", pooled_g / pooled_f if pooled_f else None, aggregation="pooled_target_reference_coverage", numerator=pooled_g, denominator=pooled_f, eligible_n=len(target_reference_rows), total_n=len(target_reference_rows), null_reason="all_target_references_upstream_unreachable"
+        )
+        for threshold in COVERAGE_THRESHOLDS:
+            eligible_refs = [row for row in target_reference_rows if row.get("coverage_f", 0.0) >= threshold]
+            retained = sum(row.get("coverage_g", 0.0) >= threshold for row in eligible_refs)
+            name = f"G.reference_hit_retention_{str(threshold).replace('.', '_')}"
+            metrics[name] = metric_record(
+                name, retained / len(eligible_refs) if eligible_refs else None, aggregation="reachable_target_reference_micro", numerator=retained, denominator=len(eligible_refs), eligible_n=len(eligible_refs), total_n=len(target_reference_rows), null_reason="no_F_reachable_target_references"
+            )
+    for threshold in HIT_THRESHOLDS:
+        for mode in ("single", "union"):
+            field = f"h_case_hit_{mode}_iogt_{threshold}"
+            name = f"H.case_hit_{mode}_iogt_{str(threshold).replace('.', '_')}"
+            usable = [row[field] for row in evaluated if row.get(field) is not None]
+            metrics[name] = metric_record(name, finite_mean(usable), aggregation="case_macro", numerator=sum(usable), denominator=len(usable), eligible_n=len(usable), total_n=total_n, null_reason="no_eligible_cases")
+    for k in TOP_K:
+        field = f"h_top{k}_case_hit_single_iogt_0.5"
+        usable = [row[field] for row in evaluated if row.get(field) is not None]
+        metrics[f"H.case_hit_single_iogt_0_5_top{k}"] = metric_record(
+            f"H.case_hit_single_iogt_0_5_top{k}", finite_mean(usable), aggregation="case_macro", numerator=sum(usable), denominator=len(usable), eligible_n=len(usable), total_n=total_n, null_reason="missing_score_data"
+        )
+    for baseline in ("conditional_random", "system_random", "area_matched_random"):
+        expected_field = f"h_{baseline}_hit_mean_0.5"
+        delta_field = f"h_{baseline}_delta_0.5"
+        enrichment_field = f"h_{baseline}_enrichment_0.5"
+        for suffix, field in (("expected_hit", expected_field), ("delta", delta_field), ("enrichment", enrichment_field)):
+            usable = [row.get(field) for row in evaluated if row.get(field) is not None]
+            unit = "ratio" if suffix == "enrichment" else "fraction"
+            metrics[f"H.{baseline}_{suffix}_iogt_0_5"] = metric_record(
+                f"H.{baseline}_{suffix}_iogt_0_5", finite_mean(usable), aggregation="case_macro", unit=unit, eligible_n=len(usable), total_n=total_n, null_reason="no_eligible_random_baseline_cases"
+            )
+    return metrics
+
+
+def _per_class_evidence(rows: list[dict[str, Any]], has_matching: bool) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for class_name in SEVEN_CLASSES:
+        subset = [row for row in rows if row.get("class") == class_name]
+        evaluated = [row for row in subset if row.get("status") == "evaluated"]
+        result.append(
+            {
+                "group": class_name,
+                "support": len(subset),
+                "evaluated_n": len(evaluated),
+                "f_target_coverage": finite_mean(row.get("coverage_f_target") for row in evaluated),
+                "g_target_cer": finite_mean(row.get("cer_g_given_f_target") for row in evaluated) if has_matching else None,
+                "h_case_hit_single_iogt_0_5": finite_mean(row.get("h_case_hit_single_iogt_0.5") for row in evaluated),
+                "h_selected_n": finite_mean(row.get("n_selected_native") for row in evaluated),
+            }
+        )
+    subset = [row for row in rows if row.get("class") in FIVE_CLASSES]
+    evaluated = [row for row in subset if row.get("status") == "evaluated"]
+    result.append(
+        {
+            "group": "five_class_subset",
+            "support": len(subset),
+            "evaluated_n": len(evaluated),
+            "f_target_coverage": finite_mean(row.get("coverage_f_target") for row in evaluated),
+            "g_target_cer": finite_mean(row.get("cer_g_given_f_target") for row in evaluated) if has_matching else None,
+            "h_case_hit_single_iogt_0_5": finite_mean(row.get("h_case_hit_single_iogt_0.5") for row in evaluated),
+            "h_selected_n": finite_mean(row.get("n_selected_native") for row in evaluated),
+        }
+    )
+    return result
+
+
+def compare_frameworks(evaluation_dirs: Mapping[str, str | Path], bootstrap_repetitions: int = 5000) -> dict[str, Any]:
+    rows_by_exp: dict[str, dict[str, dict[str, str]]] = {}
+    for experiment, directory in evaluation_dirs.items():
+        rows_by_exp[experiment] = {row["case_id"]: row for row in read_csv(Path(directory) / "per_case.csv")}
+    comparisons: dict[str, Any] = {}
+    fields = (
+        "h_case_hit_single_iogt_0.1",
+        "h_case_hit_single_iogt_0.5",
+        "coverage_h_target",
+        "reference_class_concentration",
+        "n_selected_native",
+    )
+    for left, right in (("Exp-1", "Exp-2"), ("Exp-2", "Exp-3"), ("Exp-1", "Exp-3")):
+        if left not in rows_by_exp or right not in rows_by_exp:
+            continue
+        pair_result: dict[str, Any] = {}
+        for field in fields:
+            def values(experiment: str) -> dict[str, float | None]:
+                result: dict[str, float | None] = {}
+                for case_id, row in rows_by_exp[experiment].items():
+                    raw = row.get(field)
+                    try:
+                        result[case_id] = float(raw) if raw not in (None, "", "None") else None
+                    except ValueError:
+                        result[case_id] = None
+                return result
+
+            pair_result[field] = paired_bootstrap(values(left), values(right), repetitions=bootstrap_repetitions)
+        comparisons[f"{left}_minus_{right}"] = pair_result
+    return {"paired_comparisons": comparisons, "bootstrap_repetitions": bootstrap_repetitions, "seed": SEED}
+

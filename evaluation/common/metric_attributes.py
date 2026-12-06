@@ -1,0 +1,416 @@
+from __future__ import annotations
+
+import json
+import math
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from components.person_d.mapping import LabelMap
+
+from .artifacts import iter_rois, load_artifact
+from .constants import class_abbreviation
+from .gt_loaders import BracsCase, flatten_visual_attrs, load_bracs, load_golden
+from .io_utils import load_json, metric_record
+from .statistics import finite_mean, prf
+
+
+def _as_labels(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(item) for item in value]
+    return [str(value)]
+
+
+def _model_prediction(info: Mapping[str, Any], model: str, category: str, attribute: str) -> list[str]:
+    node = info.get("models", {}).get(model, {}).get(category, {}).get(attribute, {})
+    return _as_labels(node.get("prediction")) if isinstance(node, Mapping) else []
+
+
+def _model_scores(info: Mapping[str, Any], model: str, category: str, attribute: str) -> dict[str, float]:
+    node = info.get("models", {}).get(model, {}).get(category, {}).get(attribute, {})
+    scores = node.get("scores", {}) if isinstance(node, Mapping) else {}
+    return {str(key): float(value) for key, value in scores.items() if isinstance(value, (int, float)) and math.isfinite(float(value))}
+
+
+def _prediction_index(artifact: Mapping[str, Any]) -> dict[tuple[str, int | str], Mapping[str, Any]]:
+    result: dict[tuple[str, int | str], Mapping[str, Any]] = {}
+    for stain, roi in iter_rois(artifact):
+        filename = Path(str(stain.get("filename") or stain.get("filepath") or "")).name.casefold()
+        result[(filename, roi.get("global_idx"))] = roi
+    return result
+
+
+def _attribute_categories(vocabulary: Mapping[str, Any]) -> dict[str, str]:
+    return {
+        str(attribute): str(category)
+        for category, attributes in vocabulary.items()
+        if isinstance(attributes, Mapping)
+        for attribute in attributes
+    }
+
+
+def _reference_label_options(
+    golden: list[dict[str, Any]], bracs: Mapping[str, BracsCase], label_map_document: Mapping[str, Any]
+) -> dict[str, set[str]]:
+    options: dict[str, set[str]] = defaultdict(set)
+    for item in golden:
+        for attribute, labels in item.get("attr_list", {}).items():
+            options[str(attribute)].update(_as_labels(labels))
+    for case in bracs.values():
+        for roi in case.rois:
+            for (_, attribute), labels in flatten_visual_attrs(roi.visual_attrs).items():
+                options[attribute].update(labels)
+    for key, aliases in label_map_document.get("attribute_aliases", {}).items():
+        attribute = key.split(".", 1)[-1]
+        for targets in aliases.values():
+            options[attribute].update(str(target) for target in targets)
+    for targets in label_map_document.get("global_aliases", {}).values():
+        for attribute in options:
+            options[attribute].update(str(target) for target in targets)
+    return options
+
+
+def _map_labels(
+    labels: Iterable[str], *, category: str, attribute: str, label_map: LabelMap, options: Mapping[str, set[str]]
+) -> tuple[set[str], list[str]]:
+    mapped: set[str] = set()
+    unreachable: list[str] = []
+    allowed = sorted(options.get(attribute, set()) | set(labels))
+    for label in labels:
+        resolved = label_map.resolve(f"{category}.{attribute}", str(label), allowed)
+        if resolved:
+            mapped.update(resolved)
+        else:
+            unreachable.append(str(label))
+    return mapped, unreachable
+
+
+def evaluate_candidate_extraction(run_root: str | Path) -> dict[str, Any]:
+    per_roi: list[dict[str, Any]] = []
+    distributions: dict[str, Counter[str]] = defaultdict(Counter)
+    agreements: dict[str, Counter[str]] = defaultdict(Counter)
+    errors: list[dict[str, Any]] = []
+    total = parsed = 0
+    case_dirs = [path for path in (Path(run_root) / "cases").iterdir() if path.is_dir()]
+    for case_dir in sorted(case_dirs):
+        path = case_dir / "H_matches.json"
+        if not path.is_file():
+            errors.append({"case_id": case_dir.name, "status": "failed", "reason": "missing_h_matches"})
+            continue
+        try:
+            artifact = load_artifact(path, "H.MatchedROIs")
+        except Exception as exc:
+            errors.append({"case_id": case_dir.name, "status": "invalid_artifact", "reason": str(exc)})
+            continue
+        for stain, roi in iter_rois(artifact):
+            total += 1
+            visual_attrs = roi.get("visualAttrs")
+            info = roi.get("visualAttrs_info") if isinstance(roi.get("visualAttrs_info"), Mapping) else {}
+            status = str(info.get("status") or "missing")
+            parseable = isinstance(visual_attrs, Mapping) and bool(visual_attrs)
+            parsed += parseable
+            disagreement_count = agreement_count = 0
+            label_count = 0
+            if parseable:
+                for (category, attribute), labels in flatten_visual_attrs(visual_attrs).items():
+                    label_count += len(labels)
+                    if not labels:
+                        distributions[attribute]["<empty>"] += 1
+                    for label in labels:
+                        distributions[attribute][label] += 1
+                    plip = set(_model_prediction(info, "PLIP", category, attribute))
+                    conch = set(_model_prediction(info, "CONCH", category, attribute))
+                    if plip or conch:
+                        same = plip == conch
+                        agreements[attribute]["agree" if same else "disagree"] += 1
+                        agreement_count += same
+                        disagreement_count += not same
+            per_roi.append(
+                {
+                    "case_id": case_dir.name,
+                    "wsi": stain.get("filename"),
+                    "roi_id": roi.get("roi_id"),
+                    "global_idx": roi.get("global_idx"),
+                    "status": status,
+                    "parseable_visual_attrs": parseable,
+                    "output_label_count": label_count,
+                    "model_attribute_agreements": agreement_count,
+                    "model_attribute_disagreements": disagreement_count,
+                    "mpp": roi.get("main_info", {}).get("mpp"),
+                }
+            )
+    coverage = parsed / total if total else None
+    return {
+        "metrics": {
+            "E.extraction_coverage": metric_record("E.extraction_coverage", coverage, aggregation="roi_micro", numerator=parsed, denominator=total, eligible_n=parsed, total_n=total, null_reason="no_candidate_rois"),
+            "E.mean_output_label_count": metric_record("E.mean_output_label_count", finite_mean(row["output_label_count"] for row in per_roi), aggregation="roi_macro", unit="labels_per_roi", eligible_n=parsed, total_n=total),
+        },
+        "per_roi": per_roi,
+        "details": {
+            "predicted_label_distribution": {attribute: dict(counts) for attribute, counts in sorted(distributions.items())},
+            "model_agreement": {attribute: dict(counts) for attribute, counts in sorted(agreements.items())},
+        },
+        "errors": errors,
+    }
+
+
+def _evaluate_image_attribute(
+    *,
+    dataset: str,
+    image_id: str,
+    case_id: str | None,
+    case_class: str | None,
+    strata: Mapping[str, Any],
+    reference_attrs: Mapping[str, Any],
+    prediction_roi: Mapping[str, Any] | None,
+    categories: Mapping[str, str],
+    label_map: LabelMap,
+    options: Mapping[str, set[str]],
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for attribute, raw_reference in reference_attrs.items():
+        reference = set(_as_labels(raw_reference))
+        category = categories.get(str(attribute))
+        base = {
+            "dataset": dataset,
+            "image_id": image_id,
+            "case_id": case_id,
+            "case_class": case_class,
+            "attribute": str(attribute),
+            **strata,
+        }
+        if not reference:
+            rows.append({**base, "status": "no_gt"})
+            continue
+        if prediction_roi is None:
+            rows.append({**base, "status": "missing_prediction", "reference": sorted(reference), "prediction": []})
+            continue
+        visual_attrs = prediction_roi.get("visualAttrs", {})
+        info = prediction_roi.get("visualAttrs_info", {})
+        if category is None:
+            rows.append({**base, "status": "unsupported", "reference": sorted(reference), "prediction": [], "reason": "unknown_attribute_category"})
+            continue
+        raw_prediction = visual_attrs.get(category, {}).get(attribute, []) if isinstance(visual_attrs, Mapping) else []
+        prediction, unreachable_prediction = _map_labels(_as_labels(raw_prediction), category=category, attribute=str(attribute), label_map=label_map, options=options)
+        unreachable_reference = [label for label in reference if label not in options.get(str(attribute), set())]
+        intersection = reference & prediction
+        precision = len(intersection) / len(prediction) if prediction else 0.0
+        recall = len(intersection) / len(reference)
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        row = {
+            **base,
+            "status": "evaluated",
+            "reference": sorted(reference),
+            "prediction": sorted(prediction),
+            "hit_at_1_consensus": int(bool(intersection)),
+            "set_exact": prediction == reference,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+            "abstention": not bool(prediction),
+            "unable_to_confirm": any(label in {"N/A", "Unable to confirm"} for label in _as_labels(raw_prediction)),
+            "unreachable_prediction_labels": unreachable_prediction,
+            "unreachable_reference_labels": unreachable_reference,
+        }
+        for model in ("PLIP", "CONCH"):
+            scores = _model_scores(info, model, category, str(attribute))
+            ranked = sorted(scores, key=lambda label: (-scores[label], label))
+            for k in (1, 2, 3):
+                mapped, _ = _map_labels(ranked[:k], category=category, attribute=str(attribute), label_map=label_map, options=options)
+                row[f"{model.lower()}_hit_at_{k}"] = int(bool(mapped & reference)) if ranked else None
+            model_prediction, _ = _map_labels(_model_prediction(info, model, category, str(attribute)), category=category, attribute=str(attribute), label_map=label_map, options=options)
+            row[f"{model.lower()}_prediction"] = sorted(model_prediction)
+        row["plip_conch_agree"] = row.get("plip_prediction") == row.get("conch_prediction")
+        rows.append(row)
+    return rows
+
+
+def evaluate_visual_attribute_extraction(
+    *,
+    golden_run_root: str | Path,
+    bracs_run_root: str | Path,
+    golden_reference_path: str | Path,
+    bracs_reference_path: str | Path,
+    label_map_path: str | Path,
+) -> dict[str, Any]:
+    golden = load_golden(golden_reference_path)
+    bracs = load_bracs(bracs_reference_path)
+    label_map_document = load_json(label_map_path)
+    label_map = LabelMap.from_document(label_map_document)
+    options = _reference_label_options(golden, bracs, label_map_document)
+
+    vocabulary: Mapping[str, Any] = {}
+    first_prediction = next((Path(golden_run_root) / "cases").glob("*/J_attributes.json"), None)
+    if first_prediction:
+        artifact = load_artifact(first_prediction, "J.VisualAttributes")
+        vocabulary = artifact.get("payload", {}).get("reference_versions", {}).get("visual_attribute_extraction", {}).get("vocabulary", {})
+    categories = _attribute_categories(vocabulary)
+
+    rows: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    for index, item in enumerate(golden):
+        image_id = f"golden-{index:06d}"
+        path = Path(golden_run_root) / "cases" / image_id / "J_attributes.json"
+        prediction_roi = None
+        if path.is_file():
+            try:
+                artifact = load_artifact(path, "J.VisualAttributes")
+                prediction_roi = next((roi for _, roi in iter_rois(artifact)), None)
+            except Exception as exc:
+                errors.append({"dataset": "golden", "image_id": image_id, "status": "invalid_artifact", "reason": str(exc)})
+        rows.extend(
+            _evaluate_image_attribute(
+                dataset="golden",
+                image_id=image_id,
+                case_id=None,
+                case_class=class_abbreviation(item.get("diagnosis")),
+                strata={"tag": item.get("tag"), "img_quality": item.get("img_quality")},
+                reference_attrs=item.get("attr_list", {}),
+                prediction_roi=prediction_roi,
+                categories=categories,
+                label_map=label_map,
+                options=options,
+            )
+        )
+
+    for case_id, case in sorted(bracs.items()):
+        path = Path(bracs_run_root) / "cases" / case_id / "J_attributes.json"
+        prediction_index: dict[tuple[str, int | str], Mapping[str, Any]] = {}
+        if path.is_file():
+            try:
+                prediction_index = _prediction_index(load_artifact(path, "J.VisualAttributes"))
+            except Exception as exc:
+                errors.append({"dataset": "bracs", "case_id": case_id, "status": "invalid_artifact", "reason": str(exc)})
+        for reference_roi in case.rois:
+            prediction = prediction_index.get((reference_roi.wsi_key, reference_roi.global_idx))
+            if prediction is None:
+                # D-only runner preserves one WSI per BRACS case; global_idx is safe only inside case.
+                candidates = [roi for (wsi, idx), roi in prediction_index.items() if idx == reference_roi.global_idx]
+                prediction = candidates[0] if len(candidates) == 1 else None
+            labels_by_attribute: dict[str, list[list[str]]] = defaultdict(list)
+            for (_, attribute), labels in flatten_visual_attrs(reference_roi.visual_attrs).items():
+                labels_by_attribute[attribute].append(labels)
+            flat_reference = {
+                attribute: sorted({label for labels in groups for label in labels})
+                for attribute, groups in labels_by_attribute.items()
+            }
+            conflict_attributes = {
+                attribute
+                for attribute, groups in labels_by_attribute.items()
+                if len({tuple(sorted(labels)) for labels in groups}) > 1
+            }
+            image_rows = _evaluate_image_attribute(
+                    dataset="bracs_pseudo",
+                    image_id=reference_roi.roi_id,
+                    case_id=case_id,
+                    case_class=case.case_class,
+                    strata={"roi_class": reference_roi.roi_class},
+                    reference_attrs=flat_reference,
+                    prediction_roi=prediction,
+                    categories=categories,
+                    label_map=label_map,
+                    options=options,
+                )
+            for row in image_rows:
+                row["pseudo_label_conflict"] = row.get("attribute") in conflict_attributes
+            rows.extend(image_rows)
+
+    evaluated = [row for row in rows if row.get("status") == "evaluated"]
+    by_dataset: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in evaluated:
+        by_dataset[row["dataset"]].append(row)
+    metrics: dict[str, dict[str, Any]] = {}
+    for dataset, code in (("golden", "D"), ("bracs_pseudo", "I")):
+        subset = by_dataset.get(dataset, [])
+        metrics[f"{code}.observed_hit_at_1"] = metric_record(
+            f"{code}.observed_hit_at_1", finite_mean(row["hit_at_1_consensus"] for row in subset), aggregation="observed_image_attribute_macro", eligible_n=len(subset), total_n=len([row for row in rows if row["dataset"] == dataset]), null_reason="no_evaluable_reference_labels"
+        )
+        metrics[f"{code}.set_f1"] = metric_record(
+            f"{code}.set_f1", finite_mean(row["f1"] for row in subset), aggregation="observed_image_attribute_macro", eligible_n=len(subset), total_n=len([row for row in rows if row["dataset"] == dataset]), null_reason="no_evaluable_reference_labels"
+        )
+        for model in ("plip", "conch"):
+            for k in (1, 2, 3):
+                key = f"{model}_hit_at_{k}"
+                metrics[f"{code}.{key}"] = metric_record(
+                    f"{code}.{key}", finite_mean(row.get(key) for row in subset), aggregation="observed_image_attribute_macro", eligible_n=sum(row.get(key) is not None for row in subset), total_n=len(subset), null_reason="missing_score_data"
+                )
+
+    per_attribute: list[dict[str, Any]] = []
+    for (dataset, attribute), subset in sorted(
+        ((key, [row for row in evaluated if (row["dataset"], row["attribute"]) == key]) for key in {(row["dataset"], row["attribute"]) for row in evaluated}),
+        key=lambda item: item[0],
+    ):
+        per_attribute.append(
+            {
+                "dataset": dataset,
+                "attribute": attribute,
+                "support": len(subset),
+                "hit_at_1": finite_mean(row["hit_at_1_consensus"] for row in subset),
+                "set_f1": finite_mean(row["f1"] for row in subset),
+                "plip_conch_agreement": finite_mean(row["plip_conch_agree"] for row in subset),
+            }
+        )
+
+    per_case: list[dict[str, Any]] = []
+    image_keys = sorted({(row["dataset"], row["image_id"]) for row in rows})
+    for dataset, image_id in image_keys:
+        subset = [row for row in rows if row["dataset"] == dataset and row["image_id"] == image_id]
+        evaluated_subset = [row for row in subset if row.get("status") == "evaluated"]
+        first = subset[0]
+        per_case.append(
+            {
+                "dataset": dataset,
+                "image_id": image_id,
+                "case_id": first.get("case_id"),
+                "case_class": first.get("case_class"),
+                "observed_attribute_count": len(subset),
+                "evaluated_attribute_count": len(evaluated_subset),
+                "hit_at_1": finite_mean(row.get("hit_at_1_consensus") for row in evaluated_subset),
+                "set_f1": finite_mean(row.get("f1") for row in evaluated_subset),
+                "status": "evaluated" if evaluated_subset else Counter(row.get("status") for row in subset).most_common(1)[0][0],
+            }
+        )
+
+    return {
+        "summary": {
+            "experiment_id": "Exp-6",
+            "cohort": {"golden_images": len(golden), "bracs_cases": len(bracs), "bracs_annotated_rois": sum(len(case.rois) for case in bracs.values())},
+            "metrics": metrics,
+            "status_counts": dict(Counter(row.get("status") for row in rows)),
+            "dataset_semantics": {"D": "Golden observed sparse attribute labels", "I": "BRACS pseudo-label agreement; not expert accuracy"},
+        },
+        "per_image_attribute": rows,
+        "per_case": per_case,
+        "per_attribute": per_attribute,
+        "golden_strata": _strata_summary(evaluated, "golden", ("tag", "img_quality")),
+        "bracs_pseudo_agreement": _strata_summary(evaluated, "bracs_pseudo", ("case_class", "roi_class")),
+        "metric_details": {
+            "annotation_sparsity": {"golden_observed_fields": len(by_dataset.get("golden", [])), "bracs_pseudo_fields": len(by_dataset.get("bracs_pseudo", []))},
+            "bracs_pseudo_label_conflict_fields": sum(
+                bool(row.get("pseudo_label_conflict")) for row in rows if row.get("dataset") == "bracs_pseudo"
+            ),
+            "label_map_version": label_map_document.get("version"),
+        },
+        "errors": errors + [row for row in rows if row.get("status") not in {"evaluated", "no_gt"}],
+    }
+
+
+def _strata_summary(rows: list[dict[str, Any]], dataset: str, keys: tuple[str, ...]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for key in keys:
+        values = sorted({str(row.get(key)) for row in rows if row.get("dataset") == dataset})
+        for value in values:
+            subset = [row for row in rows if row.get("dataset") == dataset and str(row.get(key)) == value]
+            result.append(
+                {
+                    "stratum": key,
+                    "value": value,
+                    "support": len(subset),
+                    "hit_at_1": finite_mean(row["hit_at_1_consensus"] for row in subset),
+                    "set_f1": finite_mean(row["f1"] for row in subset),
+                }
+            )
+    return result
+

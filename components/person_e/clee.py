@@ -88,6 +88,32 @@ def _matching_events(
     ]
 
 
+def _selected_upstream_query_ids(
+    roi: Mapping[str, Any],
+    dx_pair_id: str,
+) -> list[str] | None:
+    """Return provenance for an upstream-selected ROI.
+
+    A missing selection is represented by ``None``.  An empty list means the
+    ROI was selected without query provenance, as in the CE-direct bridge.
+    Keeping those states distinct preserves CLEE's original all-candidate
+    inference semantics while retaining Person D query IDs when available.
+    """
+
+    selected_events = [
+        event
+        for event in _matching_events(roi, dx_pair_id)
+        if event["status"] == "selected" and event["selected"] is True
+    ]
+    if not selected_events:
+        return None
+    return [
+        str(event["query_id"])
+        for event in selected_events
+        if event.get("query_id")
+    ]
+
+
 def _clee_event(
     *,
     config: Mapping[str, Any],
@@ -448,17 +474,8 @@ def main() -> None:
         for stain, roi in roi_entries:
             if reference_stains and str(stain["stain_id"]) not in reference_stains:
                 continue
-            selected_events = [
-                event
-                for event in _matching_events(roi, dx_pair_id)
-                if event["status"] == "selected" and event["selected"] is True
-            ]
-            query_ids = [
-                str(event["query_id"])
-                for event in selected_events
-                if event.get("query_id")
-            ]
-            if query_ids:
+            query_ids = _selected_upstream_query_ids(roi, dx_pair_id)
+            if query_ids is not None:
                 eligible_roi_ids.add(roi["roi_id"])
                 selected_query_ids_by_roi[roi["roi_id"]] = query_ids
 

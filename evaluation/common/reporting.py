@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import os
+from collections import Counter
+from pathlib import Path
+from typing import Any, Mapping
+
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/wlw-matplotlib")
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from evaluation import METRIC_VERSION
+
+from .io_utils import write_csv, write_json, write_jsonl
+
+
+def write_evaluation(
+    output_dir: str | Path,
+    result: Mapping[str, Any],
+    *,
+    config: Mapping[str, Any],
+    provenance: Mapping[str, Any],
+) -> Path:
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "figures").mkdir(exist_ok=True)
+    summary = dict(result["summary"])
+    summary["metric_version"] = METRIC_VERSION
+    write_json(output / "evaluation_config.json", config)
+    write_json(output / "provenance.json", provenance)
+    write_json(output / "summary.json", summary)
+    write_json(output / "metric_details.json", result.get("metric_details", {}))
+    write_json(output / "evaluation_errors.json", result.get("errors", []))
+
+    normalized_result = dict(result)
+    normalized_result.setdefault("per_case", [])
+    normalized_result.setdefault("per_roi", [])
+    normalized_result.setdefault("per_class", [])
+    file_map = {
+        "per_case": ("per_case.csv", "csv"),
+        "per_roi": ("per_roi.jsonl", "jsonl"),
+        "per_class": ("per_class.csv", "csv"),
+        "per_query": ("per_query.csv", "csv"),
+        "per_chunk_judgment": ("per_chunk_judgment.csv", "csv"),
+        "per_condition_option": ("per_condition_option.csv", "csv"),
+        "k_comparison": ("k_comparison.csv", "csv"),
+        "condition_per_query": ("condition_per_query.csv", "csv"),
+        "per_dxitem": ("per_dxitem.csv", "csv"),
+        "per_hospital": ("per_hospital.csv", "csv"),
+        "occurrence_matching": ("occurrence_matching.jsonl", "jsonl"),
+        "per_attribute": ("per_attribute.csv", "csv"),
+        "per_image_attribute": ("per_image_attribute.jsonl", "jsonl"),
+        "golden_strata": ("golden_strata.csv", "csv"),
+        "bracs_pseudo_agreement": ("bracs_pseudo_agreement.csv", "csv"),
+        "e_per_roi": ("e_per_roi.jsonl", "jsonl"),
+    }
+    for key, (filename, kind) in file_map.items():
+        if key not in normalized_result:
+            continue
+        rows = normalized_result.get(key) or []
+        if kind == "csv":
+            write_csv(output / filename, rows)
+        else:
+            write_jsonl(output / filename, rows)
+
+    _summary_figure(output / "figures" / "summary_metrics.png", summary)
+    (output / "report_zh-TW.md").write_text(_render_report(summary, result), encoding="utf-8")
+    return output
+
+
+def _summary_figure(path: Path, summary: Mapping[str, Any]) -> None:
+    metrics = summary.get("metrics", {})
+    entries = [
+        (name, item.get("value"))
+        for name, item in metrics.items()
+        if isinstance(item, Mapping) and isinstance(item.get("value"), (int, float)) and item.get("unit") == "fraction"
+    ][:20]
+    if not entries:
+        path.with_suffix(".txt").write_text("沒有可繪製的 fraction 指標。\n", encoding="utf-8")
+        return
+    labels, values = zip(*entries)
+    figure_height = max(4.0, len(entries) * 0.35)
+    fig, ax = plt.subplots(figsize=(10, figure_height))
+    positions = range(len(entries))
+    ax.barh(list(positions), values)
+    ax.set_yticks(list(positions), labels=labels, fontsize=7)
+    ax.set_xlim(0, 1)
+    ax.set_xlabel("fraction")
+    ax.invert_yaxis()
+    fig.tight_layout()
+    fig.savefig(path, dpi=160)
+    plt.close(fig)
+
+
+def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str:
+    experiment = summary.get("experiment_id", "unknown")
+    cohort = summary.get("cohort", {})
+    lines = [
+        f"# {experiment} 評估報告",
+        "",
+        f"- 指標版本：`{summary.get('metric_version', METRIC_VERSION)}`",
+        f"- 預期樣本數：{cohort.get('expected_case_count', 'N/A')}",
+        f"- 觀察樣本數：{cohort.get('observed_case_count', 'N/A')}",
+        "",
+        "## 狀態統計",
+        "",
+    ]
+    status_counts = summary.get("status_counts", {})
+    if status_counts:
+        for status, count in sorted(status_counts.items()):
+            lines.append(f"- `{status}`：{count}")
+    else:
+        lines.append("- 無狀態資料。")
+    lines.extend(["", "## 主要指標", "", "| 指標 | 值 | 聚合 | 分母／eligible | null 原因 |", "|---|---:|---|---|---|"])
+    for name, item in summary.get("metrics", {}).items():
+        if not isinstance(item, Mapping):
+            continue
+        value = item.get("value")
+        rendered = "N/A" if value is None else f"{value:.6f}" if isinstance(value, float) else str(value)
+        denominator = item.get("denominator")
+        eligible = item.get("eligible_n")
+        total = item.get("total_n")
+        den_text = f"den={denominator}; eligible={eligible}/{total}"
+        lines.append(f"| `{name}` | {rendered} | {item.get('aggregation')} | {den_text} | {item.get('null_reason') or ''} |")
+
+    lines.extend(["", "## 解讀限制", ""])
+    if experiment in {"Exp-1", "Exp-2", "Exp-3"}:
+        lines.extend(
+            [
+                "- BRACS 只標示代表性區域；未重疊區域是未驗證，不是已證實 false positive。",
+                "- other-class reference 不是臨床上絕對不應保留的證據。",
+                "- 幾何命中描述與已標註 reference 的一致性，不等同臨床正確性。",
+            ]
+        )
+        if experiment == "Exp-2":
+            lines.append("- 本實驗使用固定 type-level reference conditions，屬於帶 reference intervention 的 ablation。")
+        if experiment == "Exp-3":
+            lines.append("- `H_ce_direct.json` 是 compatibility bridge，並未執行 Person D visual matching。")
+    elif experiment == "Exp-4":
+        judgment = summary.get("judgment_status", {})
+        lines.extend(
+            [
+                f"- Relevance judgment `human_verified={judgment.get('human_verified')}`；目前內容指標僅能依該狀態解讀。",
+                "- `missing_judgment` 不會自動當 Grade 0；任一主查詢不完整時，五類 macro Content Hit/MRR/nDCG 為 N/A。",
+                "- 常用章節命中只作 coverage 描述，不能代替 relevance grade。",
+                "- C 是與固定 type-level reference 的一致性，不是臨床正確率。",
+            ]
+        )
+    elif experiment == "Exp-5":
+        lines.append("- 正規化只使用確定性文字、標點、大小寫與單位規則，沒有用模型判斷語意近似。")
+    elif experiment == "Exp-6":
+        lines.extend(
+            [
+                "- Golden reference 是稀疏 observed labels；未列出的標籤不視為陰性。",
+                "- BRACS 結果名稱是 pseudo-label agreement，不是病理專家 GT accuracy。",
+                "- Missing、abstention、Unable to confirm 與 unsupported label 分開計數。",
+            ]
+        )
+    errors = result.get("errors", [])
+    lines.extend(["", "## 評估異常", "", f"共記錄 {len(errors)} 筆 missing／invalid／excluded 事件；詳見 `evaluation_errors.json`。", ""])
+    return "\n".join(lines)
+

@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 
 from components.person_e.adapter import (
@@ -13,8 +17,13 @@ from components.person_e.clee import (
     _merge_pseudo_dx_pair,
     _prediction_event,
     _reject_legacy_condition_provenance,
+    _selected_upstream_query_ids,
 )
 from components.person_e.selection import ALGORITHM, SELECTION_SOURCE
+from contracts.metadata import iter_rois
+from contracts.paths import RUN_ROOT
+from contracts.runtime import validate_artifact
+from pipeline.run_CEpipeline import build_ce_bridge_artifact
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,6 +108,122 @@ class CLEEAdapterTests(unittest.TestCase):
             _reject_legacy_condition_provenance(
                 {"reference_versions": {"unknown_source": {}}}
             )
+
+    def test_upstream_selection_is_independent_of_query_provenance(self) -> None:
+        roi = {
+            "selection_history": [
+                {
+                    "stage": "visual_attributes_matching_filter",
+                    "dx_pair_id": "dx-queryless",
+                    "status": "selected",
+                    "selected": True,
+                },
+                {
+                    "stage": "visual_attributes_matching_filter",
+                    "dx_pair_id": "dx-with-query",
+                    "query_id": "query-2",
+                    "status": "selected",
+                    "selected": True,
+                },
+                {
+                    "stage": "visual_attributes_matching_filter",
+                    "dx_pair_id": "dx-with-query",
+                    "query_id": "query-1",
+                    "status": "selected",
+                    "selected": True,
+                },
+                {
+                    "stage": "visual_attributes_matching_filter",
+                    "dx_pair_id": "dx-rejected",
+                    "query_id": "query-3",
+                    "status": "rejected",
+                    "selected": False,
+                },
+            ]
+        }
+
+        self.assertEqual(
+            [], _selected_upstream_query_ids(roi, "dx-queryless")
+        )
+        self.assertEqual(
+            ["query-2", "query-1"],
+            _selected_upstream_query_ids(roi, "dx-with-query"),
+        )
+        self.assertIsNone(
+            _selected_upstream_query_ids(roi, "dx-rejected")
+        )
+
+    def test_ce_direct_queryless_selection_runs_clee_end_to_end(self) -> None:
+        h_fixture = json.loads(
+            (ROOT / "components/person_d/examples/H_matches.expected.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        d_artifact = deepcopy(h_fixture)
+        d_artifact["contract"] = "D.DxPairs"
+        d_artifact["artifact_id"] = "D-case-001"
+        d_artifact["producer"] = "test/person-a"
+
+        e_artifact = json.loads(
+            (ROOT / "components/person_d/examples/E_rois.valid.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        e_artifact["payload"]["DxItem_list"] = list(
+            d_artifact["payload"]["DxItem_list"]
+        )
+        h_artifact = build_ce_bridge_artifact(d_artifact, e_artifact)
+
+        RUN_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=RUN_ROOT) as temp_dir:
+            work = Path(temp_dir)
+            d_path = work / "D_dx_pairs.json"
+            h_path = work / "H_ce_direct.json"
+            i_path = work / "I_selected_rois.json"
+            d_path.write_text(json.dumps(d_artifact) + "\n", encoding="utf-8")
+            h_path.write_text(json.dumps(h_artifact) + "\n", encoding="utf-8")
+
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "components.person_e.clee",
+                    "--input",
+                    str(d_path),
+                    "--input",
+                    str(h_path),
+                    "--output",
+                    str(i_path),
+                    "--config",
+                    str(ROOT / "components/person_e/configs/default.json"),
+                ],
+                cwd=ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            result = json.loads(i_path.read_text(encoding="utf-8"))
+
+        validate_artifact(result, "I.CLEESelectedROIs")
+        evaluated_queryless_events = []
+        for _, roi in iter_rois(result["payload"]):
+            visual_selected = {
+                event.get("dx_pair_id")
+                for event in roi["selection_history"]
+                if event["stage"] == "visual_attributes_matching_filter"
+                and event["status"] == "selected"
+            }
+            for event in roi["selection_history"]:
+                if (
+                    event["stage"] == "clee"
+                    and event.get("dx_pair_id") in visual_selected
+                ):
+                    evaluated_queryless_events.append(event)
+                    self.assertEqual("evidence_evaluated", event["action"])
+                    self.assertNotIn("upstream_query_ids", event)
+
+        self.assertEqual(4, len(evaluated_queryless_events))
 
     def test_multiple_dxitem_traces_merge_on_one_roi(self) -> None:
         roi = {"roi_id": "roi-1"}
