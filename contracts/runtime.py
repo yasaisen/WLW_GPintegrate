@@ -504,6 +504,42 @@ def _validate_selection_semantics(artifact: dict[str, Any]) -> None:
                                             f"ROI {roi.get('roi_id')}: {model_name} "
                                             f"{key[0]}.{key[1]} scores are incomplete"
                                         )
+                                    decision = attribute_info["decision"]
+                                    rule_based = (
+                                        decision.get("algorithm")
+                                        == "legacy_v0_rule_based"
+                                    )
+                                    query_scores = attribute_info.get("query_scores")
+                                    if query_scores is not None:
+                                        if set(query_scores) != options:
+                                            raise ContractError(
+                                                f"ROI {roi.get('roi_id')}: {model_name} "
+                                                f"{key[0]}.{key[1]} query_scores are incomplete"
+                                            )
+                                        for option, per_query in query_scores.items():
+                                            score = scores[option]
+                                            if not per_query:
+                                                if score is not None:
+                                                    raise ContractError(
+                                                        f"ROI {roi.get('roi_id')}: "
+                                                        f"{model_name} {key[0]}.{key[1]} "
+                                                        f"{option} has a score without queries"
+                                                    )
+                                            elif score is None:
+                                                raise ContractError(
+                                                    f"ROI {roi.get('roi_id')}: "
+                                                    f"{model_name} {key[0]}.{key[1]} "
+                                                    f"{option} has queries without a score"
+                                                )
+                                            elif not rule_based and abs(
+                                                score - sum(per_query) / len(per_query)
+                                            ) > 1e-6:
+                                                raise ContractError(
+                                                    f"ROI {roi.get('roi_id')}: "
+                                                    f"{model_name} {key[0]}.{key[1]} "
+                                                    f"{option} score is not the mean of "
+                                                    "its query maxima"
+                                                )
                                     labels = attribute_info["prediction"]
                                     if labels is None:
                                         labels = []
@@ -514,15 +550,33 @@ def _validate_selection_semantics(artifact: dict[str, Any]) -> None:
                                             f"ROI {roi.get('roi_id')}: {model_name} "
                                             f"{key[0]}.{key[1]} predicts an unknown option"
                                         )
-                                    best = attribute_info["decision"][
-                                        "best_scored_option"
-                                    ]
-                                    if best not in options:
-                                        raise ContractError(
-                                            f"ROI {roi.get('roi_id')}: {model_name} "
-                                            f"{key[0]}.{key[1]} decision names an "
-                                            "unknown option"
-                                        )
+                                    if rule_based:
+                                        selected = decision["selected_options"]
+                                        if selected != labels:
+                                            raise ContractError(
+                                                f"ROI {roi.get('roi_id')}: {model_name} "
+                                                f"{key[0]}.{key[1]} rule decision differs "
+                                                "from prediction"
+                                            )
+                                        if not set(selected) <= options:
+                                            raise ContractError(
+                                                f"ROI {roi.get('roi_id')}: {model_name} "
+                                                f"{key[0]}.{key[1]} rule decision names an "
+                                                "unknown option"
+                                            )
+                                    else:
+                                        best = decision["best_scored_option"]
+                                        if best not in options:
+                                            raise ContractError(
+                                                f"ROI {roi.get('roi_id')}: {model_name} "
+                                                f"{key[0]}.{key[1]} decision names an "
+                                                "unknown option"
+                                            )
+                                        if scores[best] is None:
+                                            raise ContractError(
+                                                f"ROI {roi.get('roi_id')}: {model_name} "
+                                                f"{key[0]}.{key[1]} best option has no score"
+                                            )
                         if status == "skipped" and "models" in info:
                             raise ContractError(
                                 f"ROI {roi.get('roi_id')}: skipped J ROI cannot contain models"

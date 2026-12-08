@@ -83,7 +83,7 @@ services:
 
   visual-attribute-extraction:
     <<: *common
-    image: wlw/person-d:0.4.0-lab24-production
+    image: wlw/person-d:2.3.0-lab24-production
     gpus: all
     build:
       context: ..
@@ -101,7 +101,7 @@ services:
 
   visual-filter:
     <<: *common
-    image: wlw/person-d:0.4.0-lab24-production
+    image: wlw/person-d:2.3.0-lab24-production
     build:
       context: ..
       dockerfile: components/person_d/Dockerfile

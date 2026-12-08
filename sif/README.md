@@ -18,7 +18,7 @@ wlw-hpc/
 │       ├── wlw-person-a_0.10.0.sif
 │       ├── wlw-person-b_0.5.0.sif
 │       ├── wlw-person-c_0.5.0.sif
-│       ├── wlw-person-d_0.4.0.sif
+│       ├── wlw-person-d_2.3.0.sif
 │       └── wlw-person-e_1.2.0.sif
 ├── reference/                 # mounted /reference:ro
 │   ├── person_a/
@@ -132,7 +132,7 @@ Run this inside an allocated GPU compute node, after loading the site module:
 module purge
 module load singularity/4.3.7
 (cd sif && sha256sum --check SHA256SUMS)
-bash sif/probe_nano4_gpu.sh sif/wlw-person-d_0.4.0.sif \
+bash sif/probe_nano4_gpu.sh sif/wlw-person-d_2.3.0.sif \
   |& tee nano4-wlw-sif-gpu-probe.log
 ```
 

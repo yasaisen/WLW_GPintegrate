@@ -1,0 +1,5 @@
+faiss-cpu==1.11.0
+numpy==2.2.6
+sentence-transformers==5.0.0
+torch==2.6.0
+transformers==4.54.1

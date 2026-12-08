@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
 
 from components.person_a.reference_data import load_report_histologic_mapping
 from components.person_a.report_decompose import _wlw_histologic_class, build_artifact
@@ -107,11 +106,7 @@ class RuleReportDecomposerTests(unittest.TestCase):
 
     def _build(self, source: dict) -> dict:
         validate_case_list_input(source, single_case=True)
-        with patch(
-            "components.person_a.medgemma_extractor.MedGemmaExtractor"
-        ) as medgemma:
-            artifact = build_artifact(source, _config())
-        medgemma.assert_not_called()
+        artifact = build_artifact(source, _config())
         validate_artifact(artifact, "D.DxPairs")
         self.assertFalse(
             artifact["payload"]["reference_versions"]["report_decomposer"][

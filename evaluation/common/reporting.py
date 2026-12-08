@@ -172,12 +172,20 @@ def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str
             ]
         )
     elif experiment == "Exp-6":
+        consensus_missing = (
+            summary.get("metrics", {}).get("D.consensus_any_hit", {}).get("null_reason")
+            == "missing_consensus_prediction"
+        )
         lines.extend(
             [
                 "- Golden reference 是稀疏 observed labels；未列出的標籤不視為陰性。",
                 "- BRACS 結果名稱是 pseudo-label agreement，不是病理專家 GT accuracy。",
                 "- Pseudo-reference Unable to confirm 是 reference_unverified，排除主要 agreement 分母。",
-                "- Consensus 沒有排序，故只發布 any-hit；consensus Top-1 為 N/A。",
+                (
+                    "- 輸入 artifact 僅含單模型輸出；PLIP 與 Consensus 指標為 N/A，final-output 與可用模型分開發布。"
+                    if consensus_missing
+                    else "- Consensus 沒有排序，故只發布 any-hit；consensus Top-1 為 N/A。"
+                ),
                 "- Missing、abstention、reference_unverified 與 unsupported label 分開計數。",
             ]
         )

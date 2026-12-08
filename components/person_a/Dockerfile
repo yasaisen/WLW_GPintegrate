@@ -30,7 +30,7 @@ RUN --mount=type=cache,id=person-a-pytorch-cu124,target=/root/.cache/pip \
     for attempt in 1 2 3; do \
         python -m pip install --disable-pip-version-check \
             --retries 20 --timeout 600 --resume-retries 20 \
-            torch==2.6.0 torchvision==0.21.0 \
+            torch==2.6.0 \
             --index-url https://download.pytorch.org/whl/cu124 \
             --extra-index-url https://pypi.org/simple \
         && exit 0; \
@@ -40,24 +40,10 @@ RUN --mount=type=cache,id=person-a-pytorch-cu124,target=/root/.cache/pip \
 
 COPY components/person_a/requirements.txt /tmp/requirements.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
-    grep -v '^bitsandbytes==' /tmp/requirements.txt > /tmp/requirements-runtime.txt \
-    && python -m pip install --disable-pip-version-check \
+    python -m pip install --disable-pip-version-check \
     --retries 20 --timeout 600 --resume-retries 20 --prefer-binary \
     --index-url https://pypi.org/simple \
-    -r /tmp/requirements-runtime.txt
-
-# Keep the 41 MB native wheel separate so a transient or corrupted transfer
-# can be retried without downloading every other runtime dependency again.
-RUN --mount=type=cache,id=person-a-bitsandbytes,target=/root/.cache/pip \
-    for attempt in 1 2 3; do \
-        python -m pip install --disable-pip-version-check \
-            --retries 20 --timeout 600 --resume-retries 20 --prefer-binary --no-deps \
-            --index-url https://pypi.org/simple \
-            bitsandbytes==0.50.1 \
-        && exit 0; \
-        echo "bitsandbytes install failed (attempt ${attempt}/3); retrying"; \
-    done; \
-    exit 1
+    -r /tmp/requirements.txt
 
 COPY contracts /app/contracts
 COPY components/person_a /app/components/person_a

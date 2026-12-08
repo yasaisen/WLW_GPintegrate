@@ -238,6 +238,32 @@ class DOnlyPipelineTest(unittest.TestCase):
         )
         validate_artifact(prepared.cases[0].e_artifact, "E.ROIs")
 
+    def test_missing_mpp_is_imputed_but_explicit_invalid_mpp_is_rejected(self) -> None:
+        path = self._dynamic_input()
+        document = json.loads(path.read_text(encoding="utf-8"))
+        main_info = document["case_list"][0]["tissue_blocks"][0]["stains"][0][
+            "roi_list"
+        ][0]["main_info"]
+        main_info["mpp"] = None
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+        prepared = run_Dpipeline.prepare_input(path)
+        case = prepared.cases[0]
+        roi = case.e_artifact["payload"]["case_list"][0]["tissue_blocks"][0][
+            "stains"
+        ][0]["roi_list"][0]
+        self.assertEqual(1.0, roi["main_info"]["mpp"])
+        self.assertEqual(1, case.imputed_mpp_count)
+        adapter = case.e_artifact["payload"]["case_list"][0]["source"][
+            "person_d_input_adapter"
+        ]
+        self.assertEqual([23], adapter["imputed_mpp_global_indices"])
+
+        main_info["mpp"] = 0
+        path.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "positive finite MPP"):
+            run_Dpipeline.prepare_input(path)
+
     def test_execution_writes_one_j_per_case_and_loads_extractor_once(self) -> None:
         prepared = (
             run_Dpipeline.prepare_input(self._dynamic_input()),

@@ -1,0 +1,15 @@
+{
+  "component_version": "person-b/knowledge-retrieval:0.4.0",
+  "embedding_model_path": "../reference/person_b/checkpoint/ModernPubMedBERT",
+  "knowledge_base_path": "../reference/person_b/checkpoint/RAG_kb_2511250157_ModernPubMedBERT.npz",
+  "device": "auto",
+  "retrieval_mode": "hybrid",
+  "top_k": 5,
+  "candidate_k": 5,
+  "query_batch_size": 8,
+  "query_max_tokens": 2048,
+  "hybrid_weights": {
+    "dense": 0.5,
+    "sparse": 0.5
+  }
+}

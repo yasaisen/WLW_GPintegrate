@@ -19,7 +19,6 @@ from components.person_a.learnable_query_generator import (
     CONDITION_LABELS, TARGET_FORMAT, LearnableSoftPromptGenerator,
     LearnableQueryGenerationError,
 )
-from components.person_a.medgemma_extractor import MedGemmaExtractor
 from contracts.paths import REFERENCE_ROOT, RUN_ROOT, sibling_logical_path
 from contracts.runtime import validate_artifact
 
@@ -321,26 +320,14 @@ class LocalModelTests(unittest.TestCase):
         tokenizer = SimpleNamespace(pad_token=None, eos_token="<eos>")
         transformers = SimpleNamespace(
             AutoTokenizer=MagicMock(), AutoModelForCausalLM=MagicMock(),
-            AutoProcessor=MagicMock(), AutoModelForImageTextToText=MagicMock(),
-            BitsAndBytesConfig=MagicMock(),
         )
         transformers.AutoTokenizer.from_pretrained.return_value = tokenizer
-        transformers.AutoProcessor.from_pretrained.return_value = SimpleNamespace(
-            tokenizer=SimpleNamespace(eos_token="<eos>", pad_token_id=0),
-        )
         transformers.AutoModelForCausalLM.from_pretrained.return_value = model
-        transformers.AutoModelForImageTextToText.from_pretrained.return_value = model
         torch = SimpleNamespace(
             cuda=SimpleNamespace(is_available=lambda: False),
             float32="float32", float16="float16", bfloat16="bfloat16", load=MagicMock(),
         )
         return torch, transformers
-
-    def medgemma(self):
-        return MedGemmaExtractor({
-            "model_id": self.model_id, "model_revision": self.revision,
-            "model_path": str(self.root), "require_cuda": False, "load_in_4bit": False,
-        })
 
     def gemma(self):
         checkpoint = self.directory / "soft-prompt.pt"
@@ -370,75 +357,38 @@ class LocalModelTests(unittest.TestCase):
             "condition_labels": sorted(CONDITION_LABELS),
         }
 
-    def test_both_loaders_use_verified_local_paths_without_token(self) -> None:
+    def test_query_loader_uses_verified_local_path_without_token(self) -> None:
         torch, transformers = self.fake_modules()
-        for module, loader, factories in (
-            ("medgemma_extractor", self.medgemma(), [transformers.AutoProcessor, transformers.AutoModelForImageTextToText]),
-            ("learnable_query_generator", self.gemma(), [transformers.AutoTokenizer, transformers.AutoModelForCausalLM]),
+        loader = self.gemma()
+        torch.load.return_value = self.checkpoint(loader)
+        with patch.dict("sys.modules", {"torch": torch, "transformers": transformers}), \
+             patch.dict("os.environ", {}, clear=True), \
+             patch("components.person_a.learnable_query_generator.verify_local_model", side_effect=self.verify):
+            loader._load()
+        for factory in (
+            transformers.AutoTokenizer,
+            transformers.AutoModelForCausalLM,
         ):
-            with self.subTest(module=module):
-                if module == "learnable_query_generator":
-                    torch.load.return_value = self.checkpoint(loader)
-                with patch.dict("sys.modules", {"torch": torch, "transformers": transformers}), \
-                     patch.dict("os.environ", {}, clear=True), \
-                     patch(f"components.person_a.{module}.verify_local_model", side_effect=self.verify):
-                    loader._load()
-                for factory in factories:
-                    args, kwargs = factory.from_pretrained.call_args
-                    self.assertEqual((str(self.root),), args)
-                    self.assertTrue(kwargs["local_files_only"])
-                    self.assertNotIn("token", kwargs)
-                    self.assertNotIn("revision", kwargs)
-                provenance = loader.provenance
-                integrity = provenance.get("model_integrity", provenance)
-                self.assertTrue(integrity["integrity_verified"])
+            args, kwargs = factory.from_pretrained.call_args
+            self.assertEqual((str(self.root),), args)
+            self.assertTrue(kwargs["local_files_only"])
+            self.assertNotIn("token", kwargs)
+            self.assertNotIn("revision", kwargs)
+        self.assertTrue(loader.provenance["model_integrity"]["integrity_verified"])
 
-    def test_both_loaders_reject_tamper_before_transformers(self) -> None:
+    def test_query_loader_rejects_tamper_before_transformers(self) -> None:
         torch, transformers = self.fake_modules()
         (self.root / "config.json").write_text('[]\n', encoding="utf-8")
-        for module, loader in (("medgemma_extractor", self.medgemma()), ("learnable_query_generator", self.gemma())):
-            with self.subTest(module=module), \
-                 patch.dict("sys.modules", {"torch": torch, "transformers": transformers}), \
-                 patch(f"components.person_a.{module}.verify_local_model", side_effect=self.verify):
-                with self.assertRaisesRegex(ExternalAssetIntegrityError, "SHA-256 mismatch"):
-                    loader._load()
-        for factory in (transformers.AutoProcessor, transformers.AutoModelForImageTextToText,
-                        transformers.AutoTokenizer, transformers.AutoModelForCausalLM):
+        loader = self.gemma()
+        with patch.dict("sys.modules", {"torch": torch, "transformers": transformers}), \
+             patch("components.person_a.learnable_query_generator.verify_local_model", side_effect=self.verify):
+            with self.assertRaisesRegex(ExternalAssetIntegrityError, "SHA-256 mismatch"):
+                loader._load()
+        for factory in (
+            transformers.AutoTokenizer,
+            transformers.AutoModelForCausalLM,
+        ):
             factory.from_pretrained.assert_not_called()
-
-    def test_medgemma_chat_tokens_and_snapshot_stop_tokens_are_preserved(self) -> None:
-        from contextlib import nullcontext
-
-        class Batch(dict):
-            def to(self, device):
-                return self
-
-        class Sequence:
-            shape = (1, 6)
-
-            def __getitem__(self, index):
-                if isinstance(index, int):
-                    return self
-                return SimpleNamespace(tolist=lambda: [12, 13, 106])
-
-        tokenizer = MagicMock(eos_token_id=1, pad_token_id=1)
-        tokenizer.apply_chat_template.return_value = "<bos><start_of_turn>user\nSynthetic report<end_of_turn>"
-        tokenizer.return_value = Batch(input_ids=SimpleNamespace(shape=(1, 3)))
-        tokenizer.decode.return_value = '{"Histologic_Type":"Atypical ductal hyperplasia"}'
-        loader = self.medgemma()
-        loader.processor = SimpleNamespace(tokenizer=tokenizer)
-        loader.model = SimpleNamespace(
-            device="cpu", hf_device_map={},
-            generation_config=SimpleNamespace(eos_token_id=[1, 106]),
-            generate=MagicMock(return_value=Sequence()),
-        )
-        with patch.object(loader, "_load"), patch.dict("sys.modules", {"torch": SimpleNamespace(inference_mode=nullcontext)}):
-            self.assertEqual({"Histologic_Type": "Atypical ductal hyperplasia"}, loader.extract("Synthetic report", ["Histologic_Type"]))
-        self.assertFalse(tokenizer.call_args.kwargs["add_special_tokens"])
-        # Omitting an override lets GenerationMixin use both snapshot stop IDs.
-        self.assertNotIn("eos_token_id", loader.model.generate.call_args.kwargs)
-        self.assertEqual([1, 106], loader.model.generation_config.eos_token_id)
-        self.assertEqual([12, 13, 106], loader.last_generation_token_ids)
 
     def test_soft_prompt_model_identity_and_revision_checks_remain(self) -> None:
         torch, transformers = self.fake_modules()
@@ -453,7 +403,7 @@ class LocalModelTests(unittest.TestCase):
                 with self.assertRaises(LearnableQueryGenerationError):
                     generator._load()
 
-    def test_d_rule_decomposer_never_invokes_medgemma(self) -> None:
+    def test_d_rule_decomposer_records_model_free_execution(self) -> None:
         from components.person_a.report_decompose import build_artifact
 
         component = Path(__file__).resolve().parents[1] / "components/person_a"
@@ -465,11 +415,8 @@ class LocalModelTests(unittest.TestCase):
             "Atypical ductal hyperplasia."
         )
         config = json.loads((component / "configs/report_decompose.default.json").read_text(encoding="utf-8"))
-        with patch("components.person_a.medgemma_extractor.MedGemmaExtractor") as factory:
-            artifact = build_artifact(source, config)
-        factory.assert_not_called()
+        artifact = build_artifact(source, config)
         validate_artifact(artifact, "D.DxPairs")
-        self.assertNotIn("medgemma_report_extraction", artifact["payload"]["reference_versions"])
         self.assertFalse(
             artifact["payload"]["reference_versions"]["report_decomposer"][
                 "model_used"

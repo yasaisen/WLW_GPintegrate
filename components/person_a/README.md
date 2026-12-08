@@ -20,8 +20,8 @@ command-line order.
 ## Behavior
 
 - VGHTC and CGMH: use the complete deterministic rule parser ported from
-  `lab_19/metadata/analysis/report_decomposer.py`; Report Decompose never calls
-  MedGemma or another language model.
+  `lab_19/metadata/analysis/report_decomposer.py`; Report Decompose has no
+  language-model backend.
 - Normalize Histologic Type to `Normal(N)`, `Pathological Benign(PB)`,
   `Usual Ductal Hyperplasia(UDH)`, `Flat Epithelial Atypia(FEA)`,
   `Atypical Ductal Hyperplasia(ADH)`, `Ductal Carcinoma in Situ(DCIS)`,
@@ -36,7 +36,7 @@ command-line order.
 
 - Python 3.11
 - PyTorch 2.6.0 with CUDA 12.4
-- Transformers 5.16.1, Accelerate 1.14.0, bitsandbytes 0.50.1
+- Transformers 5.16.1 and Accelerate 1.14.0
 - Report Decompose is CPU-only; an NVIDIA GPU is required by the learnable
   Query Generation backend.
 

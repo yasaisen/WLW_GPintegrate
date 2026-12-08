@@ -94,9 +94,9 @@ python pipeline/run_Dpipeline.py \
   --input ../analysis/goldenDataset_cleaned_v1.0_2603271640.json
 ```
 
-此 runner 固定使用 `wlw/person-d:0.4.0-lab24-production` Docker image 與 GPU，不依賴啟動它的
+此 runner 固定使用 `wlw/person-d:2.3.0-lab24-production` Docker image 與 GPU，不依賴啟動它的
 Python/conda 環境載入 Person D 模型。可用 `WLW_IMAGE_PERSON_D` 覆寫 image。整次 invocation 只啟動
-一個 container 並載入一次 PLIP/CONCH；每個 case 的結果寫至
+一個 container 並載入一次 CONCH；每個 case 的結果寫至
 `run/output/Dpipeline/<input-namespace>/cases/<case_id>/J_attributes.json`。
 
 每次執行時，runner 預設都會重新執行 Person C；即使本次輸出位置已經有
@@ -208,8 +208,8 @@ CaseList ─> Person C／WSI ROI 提案 ─> [E] ─> Person D／Visual Attribut
 2. Person B 依 D 從正式文獻庫檢索相關段落，產生 F。
 3. Person A 結合 D 與 F，以 learnable soft prompt 產生視覺屬性條件 G。
 4. Person C 獨立讀取 WSI，以 CONCH 特徵與 vMF 分群提出候選 ROI，產生 E。
-5. Person D 對 E 的每個 ROI 執行 PLIP + CONCH 視覺屬性抽取，落盤成 J。
-6. Person D 的獨立 matching 程式只讀 J 與 G，依固定六分類規則產生 H。
+5. Person D 對 E 的每個 ROI 執行 CONCH sliding-window 視覺屬性抽取，落盤成 J。
+6. Person D 的獨立 matching 程式只讀 J 與 G，依嚴格 Must 條件產生 H。
 7. Person E 結合 D 與 H，以 CLEE 決定最後的證據 ROI，產生 I。
 
 `pipeline/run_pipeline.py` 會把多案例輸入拆成單案 artifact；每個 D–J 檔案只包含一個 `case_id`，
@@ -269,16 +269,16 @@ accumulator 無法同時放入 GPU 時，使用數學等價的 `two_pass_gpu`，
 
 ### Person D：視覺屬性抽取與 Matching
 
-版本：`0.4.0`
+版本：`2.0.0`
 
-Person D 的 `visual_attribute_extraction` 只讀 E，使用正式 PLIP、CONCH、視覺 prompt 與 few-shot
-prototypes 對每個 ROI 產生完整視覺屬性分數，輸出並保存 `J.VisualAttributes`。獨立的
+Person D 的 `visual_attribute_extraction` 只讀 E，使用 CONCH、固定 MPP 0.5、448×448 sliding window
+與 v0.0 規則引擎對每個 ROI 產生多標籤視覺屬性，輸出並保存 `J.VisualAttributes`。獨立的
 `matching_filter` 不讀影像或載入模型，只讀 J 與 G，輸出 `H.MatchedROIs`。
 
 production 固定使用 `components/person_d/configs/native.json`，且 `matching.enable=true`。
-`native.example.json` 的 matching-disabled passthrough 只供受控 fixture 使用，不會被無參數 production
-runner 選中。J/H 的 `reference_versions` 會記錄模型是否載入、資產 hash、matching policy 與 few-shot
-layout，便於區分「模型已執行但沒有 ROI 通過」和「matching 根本沒有開啟」。
+預設 `query_text_mode=index`、`query_text_idx=2` 以重現歷史 v0.0；`query_text_mode=all` 則將同一
+option 的 query matrices 逐位置平均後套用相同規則。缺失 MPP 補為 1.0 再轉成 0.5，明確非法值會被拒絕。
+J/H 的 `reference_versions` 會記錄 checkpoint、prompt hash、query aggregation、v0 rule profile 與 matching policy。
 
 詳細 mapping 規則請見 [Person D README](components/person_d/README.md)。
 
@@ -333,7 +333,7 @@ production 是無參數預設，會檢查各 config 是否真的是正式模式�
 | Interest Pattern | `person_c/configs/region_proposal.json` | CONCH + vMF region proposal |
 | Knowledge Retrieval | `person_b/configs/dense.default.json` | dense retrieval |
 | Query Generation | `person_a/configs/query_generation.production.json` | learnable soft prompt、single GPU |
-| Visual Filter | `person_d/configs/native.json` | PLIP + CONCH、matching enabled |
+| Visual Filter | `person_d/configs/native.json` | CONCH sliding-window、matching enabled |
 | CLEE | `person_e/configs/native.json` | native CLEE |
 
 production 強制使用 Docker executor。缺少 config、外部資產、CUDA、WSI、模型 digest 不符或輸出不合
@@ -364,7 +364,7 @@ Production runner 期待以下 image tags：
 wlw/person-a:0.10.0-lab23-production
 wlw/person-b:0.5.0-lab23-production
 wlw/person-c:0.1.0-lab23-production
-wlw/person-d:0.4.0-lab24-production
+wlw/person-d:2.3.0-lab24-production
 wlw/person-e:1.2.0-lab24-production
 ```
 
@@ -374,7 +374,7 @@ wlw/person-e:1.2.0-lab24-production
 docker build -f components/person_a/Dockerfile -t wlw/person-a:0.10.0-lab23-production .
 docker build -f components/person_b/Dockerfile -t wlw/person-b:0.5.0-lab23-production .
 docker build -f components/person_c/Dockerfile -t wlw/person-c:0.1.0-lab23-production .
-docker build -f components/person_d/Dockerfile -t wlw/person-d:0.4.0-lab24-production .
+docker build -f components/person_d/Dockerfile -t wlw/person-d:2.3.0-lab24-production .
 docker build -f components/person_e/Dockerfile -t wlw/person-e:1.2.0-lab24-production .
 ```
 
@@ -452,8 +452,9 @@ PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -v
 docker compose -f integration/compose.yaml config --quiet
 ```
 
-各元件另有自己的測試與資產驗證命令。例如 Person C 的完整測試應在其 image 中執行，Person D 則可用
-`components.person_d.verify_assets` 核對 prompts、label map、PLIP、CONCH 與 few-shot tree。
+各元件另有自己的測試與資產驗證命令。例如 Person C 的完整測試應在其 image 中執行；Person D
+測試會核對 prompts 與 CONCH checkpoint digest，並驗證 all-query aggregation、MPP、視窗與 strict
+Must matching。
 
 一次 production run 完成後，建議至少確認：
 
@@ -461,14 +462,14 @@ docker compose -f integration/compose.yaml config --quiet
 2. `completed_cases` 數量與輸入案例相同，每案有七筆 execution records。
 3. D–J 的 `producer`、`case_id` 與 `reference_versions` 符合預期。
 4. G 的 backend 是 `learnable_soft_prompt` 且 `device_map_strategy=single_device`。
-5. J 的 `models_loaded=true` 且 H 的 `visual_matching_filter.enabled=true`。
+5. J 的 `models_loaded=true`，且 H 記錄 `strict_must_true_and_must_false` matching policy。
 6. I 的 `execution_statuses`、evaluated／selected／skipped 計數與 ROI `selection_history` 一致。
 
 ## 結果判讀與限制
 
 - Pipeline exit code 0 表示所有元件與 artifact 都成功完成，不表示每個案例一定有 ROI 通過 D 或 E。
-- Person D 可能在模型已實際執行後，因沒有命中通過 condition 或未達 `min_evaluated_attributes` 而選出
-  0 個 ROI；這和 matching-disabled passthrough 是不同狀態。
+- Person D 可能在模型已實際執行後，因 Must_True 未滿足或命中 Must_False 而選出 0 個 ROI；應查看
+  J 的 option/query 分數與 H 的 selection events，不要把合法空結果當成 crash。
 - Person E 若收到 0 個 eligible ROI，會合法地回報 `skipped_no_eligible_rois`，不會為了產生非空結果而
   繞過上游門檻。
 - Person C 是 CONCH + vMF 的研究型 ROI proposal，ROI 數量與外框大小會隨 tissue coverage 與分群改變。

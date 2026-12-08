@@ -1,4 +1,7 @@
 {
-  "component_version": "person-d/visual-attributes:0.4.0",
-  "mode": "example"
+  "component_version": "person-d/conch-sliding-window:2.0.0-example",
+  "mode": "example",
+  "matching": {
+    "enable": true
+  }
 }

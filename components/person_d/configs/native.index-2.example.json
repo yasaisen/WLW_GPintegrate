@@ -1,0 +1,21 @@
+{
+  "component_version": "person-d/conch-sliding-window:2.0.0-index-2",
+  "mode": "native",
+  "device": "auto",
+  "extraction": {
+    "model_path": "../reference/person_d/checkpoint/conch_vit_b16.bin",
+    "model_sha256": "40a9644b9ba0e83a74576e0a5e5f7313599fa9c9cdaf3c20f8a3e271b0e9ae7c",
+    "prompts_path": "../reference/person_d/template_ref/visual_attribute_prompts.json",
+    "prompts_sha256": "f8c7699fd2a1518f7cea1eb95c20406761ec5d8979053fa5fdefcc4998059177",
+    "batch_size": 16,
+    "target_mpp": 0.5,
+    "window_size": 448,
+    "stride": 56,
+    "query_text_mode": "index",
+    "query_text_idx": 2,
+    "decision_policy": "legacy_v0_attribute_specific_rule_engine"
+  },
+  "matching": {
+    "enable": true
+  }
+}

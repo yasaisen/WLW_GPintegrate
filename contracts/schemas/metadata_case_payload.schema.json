@@ -154,7 +154,7 @@
         }
       }
     },
-    "visualAttributeDecision": {
+    "visualAttributeMaxDecision": {
       "type": "object",
       "required": [
         "best_scored_option", "best_scored_similarity", "threshold", "comparison",
@@ -170,6 +170,32 @@
         "fallback_label": {"type": ["string", "null"]}
       }
     },
+    "visualAttributeRuleDecision": {
+      "type": "object",
+      "required": [
+        "algorithm", "selected_options", "triggering_conditions", "parameters"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {"const": "legacy_v0_rule_based"},
+        "selected_options": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string"}
+        },
+        "triggering_conditions": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "parameters": {"type": "object"}
+      }
+    },
+    "visualAttributeDecision": {
+      "oneOf": [
+        {"$ref": "#/$defs/visualAttributeMaxDecision"},
+        {"$ref": "#/$defs/visualAttributeRuleDecision"}
+      ]
+    },
     "visualAttributePrediction": {
       "type": "object",
       "required": ["prediction", "decision", "scores"],
@@ -183,7 +209,15 @@
         "scores": {
           "type": "object",
           "minProperties": 1,
-          "additionalProperties": {"type": "number"}
+          "additionalProperties": {"type": ["number", "null"]}
+        },
+        "query_scores": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "items": {"type": "number"}
+          }
         }
       }
     },
@@ -198,12 +232,8 @@
     },
     "visualAttributeModels": {
       "type": "object",
-      "required": ["PLIP", "CONCH"],
-      "additionalProperties": false,
-      "properties": {
-        "PLIP": {"$ref": "#/$defs/visualAttributeModel"},
-        "CONCH": {"$ref": "#/$defs/visualAttributeModel"}
-      }
+      "minProperties": 1,
+      "additionalProperties": {"$ref": "#/$defs/visualAttributeModel"}
     },
     "visualAttributeExtractionInfo": {
       "type": "object",
@@ -215,7 +245,8 @@
         "producer": {"type": "string", "minLength": 1},
         "reason": {"type": "string", "minLength": 1},
         "implemented": {"type": "boolean"},
-        "models": {"$ref": "#/$defs/visualAttributeModels"}
+        "models": {"$ref": "#/$defs/visualAttributeModels"},
+        "inference": {"type": "object"}
       }
     },
     "visualAttributeVocabulary": {

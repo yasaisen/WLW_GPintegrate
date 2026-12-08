@@ -16,28 +16,6 @@ research reference content, credentials and patient data are not included.
   `0925391b778e16eed1025e8c8581905f4c51a62022e49337aef4dcad2056d0b0`.
 - Seven files, 2,034,354,586 bytes.
 
-## MedGemma 1.5 4B
-
-Legacy metadata only. Report Decompose no longer declares, prepares, loads, or
-invokes MedGemma; its production algorithm is the lab_19 deterministic parser.
-
-- Model: `google/medgemma-1.5-4b-it`.
-- Revision: `91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b`.
-- Source checked 2026-10-24: [official immutable revision API](https://huggingface.co/api/models/google/medgemma-1.5-4b-it/revision/91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b).
-- `HfApi.model_info(..., revision=..., files_metadata=True)` returned the exact
-  revision. For each LFS file, the expected size and SHA-256 came directly from
-  that official revision metadata, before local weight materialization.
-- Every non-LFS file was fetched from the same revision in an authorized
-  preparation environment. Its bytes and length were checked against the
-  official Git blob ID (`SHA1("blob " + size + NUL + contents)`), then its
-  SHA-256 was fixed in the versioned manifest. Arbitrary local bytes were not
-  accepted as a new baseline.
-- Versioned manifest SHA-256:
-  `9e83fdd3b9b4871002b671af08abde51994de624534c0392922c65af52ccec7f`.
-- Fifteen files, 8,639,646,105 bytes. Both original weight shards, tokenizer and
-  processor files, configuration, README and source `.gitattributes` are
-  declared. HF download cache metadata is excluded from the deployed tree.
-
 ## Runtime trust boundary
 
 `external-assets.yaml` pins the expected manifest SHA-256. `.gitattributes`

@@ -6,12 +6,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from components.person_d.mapping import LabelMap
-
 from .artifacts import iter_rois, load_artifact
 from .constants import class_abbreviation
 from .gt_loaders import BracsCase, flatten_visual_attrs, load_bracs, load_golden
 from .io_utils import load_json, metric_record
+from .label_mapping import LabelMap
 from .statistics import finite_mean, prf
 
 
@@ -173,6 +172,7 @@ def _evaluate_image_attribute(
     categories: Mapping[str, str],
     label_map: LabelMap,
     options: Mapping[str, set[str]],
+    consensus_available: bool = True,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for attribute, raw_reference in reference_attrs.items():
@@ -197,9 +197,11 @@ def _evaluate_image_attribute(
                 "reference": sorted(reference),
                 "prediction": [],
                 "prediction_missing": True,
-                "consensus_abstention": True,
+                "consensus_abstention": True if consensus_available else None,
                 "consensus_top1_hit": None,
-                "consensus_top1_null_reason": "missing_consensus_ranking",
+                "consensus_top1_null_reason": (
+                    "missing_consensus_ranking" if consensus_available else "missing_consensus_prediction"
+                ),
             }
             if reference_unverified:
                 row.update(plip_abstention=True, conch_abstention=True)
@@ -220,11 +222,13 @@ def _evaluate_image_attribute(
                     "reference": sorted(reference),
                     "prediction": [],
                     "prediction_missing": False,
-                    "consensus_abstention": True,
+                    "consensus_abstention": True if consensus_available else None,
                     "plip_abstention": True,
                     "conch_abstention": True,
                     "consensus_top1_hit": None,
-                    "consensus_top1_null_reason": "missing_consensus_ranking",
+                    "consensus_top1_null_reason": (
+                        "missing_consensus_ranking" if consensus_available else "missing_consensus_prediction"
+                    ),
                     "reason": "unknown_attribute_category",
                 }
             )
@@ -234,21 +238,29 @@ def _evaluate_image_attribute(
             continue
         prediction, unreachable_prediction = _map_labels(_as_labels(raw_prediction), category=category, attribute=str(attribute), label_map=label_map, options=options)
         if reference_unverified:
+            model_nodes = info.get("models", {}) if isinstance(info, Mapping) else {}
             row = {
                 **base,
                 "status": "reference_unverified",
                 "reference": sorted(reference),
                 "prediction": sorted(prediction),
                 "prediction_missing": False,
-                "consensus_abstention": _is_abstention(_as_labels(raw_prediction)),
+                "consensus_abstention": (
+                    _is_abstention(_as_labels(raw_prediction)) if consensus_available else None
+                ),
                 "consensus_unable_to_confirm": "Unable to confirm" in _as_labels(raw_prediction),
                 "consensus_top1_hit": None,
-                "consensus_top1_null_reason": "missing_consensus_ranking",
+                "consensus_top1_null_reason": (
+                    "missing_consensus_ranking" if consensus_available else "missing_consensus_prediction"
+                ),
                 "unreachable_prediction_labels": unreachable_prediction,
             }
             for model in ("PLIP", "CONCH"):
+                model_available = isinstance(model_nodes, Mapping) and model in model_nodes
                 model_labels = _model_prediction(info, model, category, str(attribute))
-                row[f"{model.lower()}_abstention"] = _is_abstention(model_labels)
+                row[f"{model.lower()}_abstention"] = (
+                    _is_abstention(model_labels) if model_available else None
+                )
                 row[f"{model.lower()}_prediction"] = model_labels
             rows.append(row)
             continue
@@ -257,24 +269,32 @@ def _evaluate_image_attribute(
         precision = len(intersection) / len(prediction) if prediction else 0.0
         recall = len(intersection) / len(reference)
         f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        final_output_any_hit = int(bool(intersection))
         row = {
             **base,
             "status": "evaluated",
             "reference": sorted(reference),
             "prediction": sorted(prediction),
-            "consensus_any_hit": int(bool(intersection)),
+            "final_output_any_hit": final_output_any_hit,
+            "consensus_any_hit": final_output_any_hit if consensus_available else None,
             "consensus_top1_hit": None,
-            "consensus_top1_null_reason": "missing_consensus_ranking",
+            "consensus_top1_null_reason": (
+                "missing_consensus_ranking" if consensus_available else "missing_consensus_prediction"
+            ),
             "set_exact": prediction == reference,
             "precision": precision,
             "recall": recall,
             "f1": f1,
-            "consensus_abstention": _is_abstention(_as_labels(raw_prediction)),
+            "consensus_abstention": (
+                _is_abstention(_as_labels(raw_prediction)) if consensus_available else None
+            ),
             "unable_to_confirm": any(label in {"N/A", "Unable to confirm"} for label in _as_labels(raw_prediction)),
             "unreachable_prediction_labels": unreachable_prediction,
             "unreachable_reference_labels": unreachable_reference,
         }
+        model_nodes = info.get("models", {}) if isinstance(info, Mapping) else {}
         for model in ("PLIP", "CONCH"):
+            model_available = isinstance(model_nodes, Mapping) and model in model_nodes
             scores = _model_scores(info, model, category, str(attribute))
             ranked = sorted(scores, key=lambda label: (-scores[label], label))
             for k in (1, 2, 3):
@@ -283,8 +303,15 @@ def _evaluate_image_attribute(
             raw_model_prediction = _model_prediction(info, model, category, str(attribute))
             model_prediction, _ = _map_labels(raw_model_prediction, category=category, attribute=str(attribute), label_map=label_map, options=options)
             row[f"{model.lower()}_prediction"] = sorted(model_prediction)
-            row[f"{model.lower()}_abstention"] = _is_abstention(raw_model_prediction)
-        row["plip_conch_agree"] = row.get("plip_prediction") == row.get("conch_prediction")
+            row[f"{model.lower()}_abstention"] = (
+                _is_abstention(raw_model_prediction) if model_available else None
+            )
+            row[f"{model.lower()}_available"] = model_available
+        row["plip_conch_agree"] = (
+            row.get("plip_prediction") == row.get("conch_prediction")
+            if row.get("plip_available") and row.get("conch_available")
+            else None
+        )
         rows.append(row)
     return rows
 
@@ -304,10 +331,25 @@ def evaluate_visual_attribute_extraction(
     options = _reference_label_options(golden, bracs, label_map_document)
 
     vocabulary: Mapping[str, Any] = {}
+    extraction_backend: str | None = None
+    available_models: set[str] = set()
     first_prediction = next((Path(golden_run_root) / "cases").glob("*/J_attributes.json"), None)
     if first_prediction:
         artifact = load_artifact(first_prediction, "J.VisualAttributes")
-        vocabulary = artifact.get("payload", {}).get("reference_versions", {}).get("visual_attribute_extraction", {}).get("vocabulary", {})
+        extraction_reference = (
+            artifact.get("payload", {})
+            .get("reference_versions", {})
+            .get("visual_attribute_extraction", {})
+        )
+        vocabulary = extraction_reference.get("vocabulary", {})
+        extraction_backend = str(extraction_reference.get("backend") or "") or None
+        first_roi = next((roi for _, roi in iter_rois(artifact)), None)
+        if isinstance(first_roi, Mapping):
+            info = first_roi.get("visualAttrs_info", {})
+            models = info.get("models", {}) if isinstance(info, Mapping) else {}
+            if isinstance(models, Mapping):
+                available_models = {str(model).upper() for model in models}
+    consensus_available = {"PLIP", "CONCH"}.issubset(available_models)
     categories = _attribute_categories(vocabulary)
 
     rows: list[dict[str, Any]] = []
@@ -334,6 +376,7 @@ def evaluate_visual_attribute_extraction(
                 categories=categories,
                 label_map=label_map,
                 options=options,
+                consensus_available=consensus_available,
             )
         )
 
@@ -374,6 +417,7 @@ def evaluate_visual_attribute_extraction(
                     categories=categories,
                     label_map=label_map,
                     options=options,
+                    consensus_available=consensus_available,
                 )
             for row in image_rows:
                 row["pseudo_label_conflict"] = row.get("attribute") in conflict_attributes
@@ -387,11 +431,15 @@ def evaluate_visual_attribute_extraction(
     for dataset, code in (("golden", "D"), ("bracs_pseudo", "I")):
         subset = by_dataset.get(dataset, [])
         dataset_rows = [row for row in rows if row["dataset"] == dataset]
+        consensus_eligible_n = sum(row.get("consensus_any_hit") is not None for row in subset)
+        metrics[f"{code}.final_output_any_hit"] = metric_record(
+            f"{code}.final_output_any_hit", finite_mean(row["final_output_any_hit"] for row in subset), aggregation="observed_image_attribute_macro", eligible_n=len(subset), total_n=len(dataset_rows), null_reason="no_evaluable_reference_labels"
+        )
         metrics[f"{code}.consensus_any_hit"] = metric_record(
-            f"{code}.consensus_any_hit", finite_mean(row["consensus_any_hit"] for row in subset), aggregation="observed_image_attribute_macro", eligible_n=len(subset), total_n=len(dataset_rows), null_reason="no_evaluable_reference_labels"
+            f"{code}.consensus_any_hit", finite_mean(row.get("consensus_any_hit") for row in subset), aggregation="observed_image_attribute_macro", eligible_n=consensus_eligible_n, total_n=len(dataset_rows), null_reason=("missing_consensus_prediction" if not consensus_available else "no_evaluable_reference_labels")
         )
         metrics[f"{code}.consensus_top1_hit"] = metric_record(
-            f"{code}.consensus_top1_hit", None, aggregation="unavailable_without_consensus_ranking", eligible_n=0, total_n=len(subset), null_reason="missing_consensus_ranking"
+            f"{code}.consensus_top1_hit", None, aggregation="unavailable_without_consensus_ranking", eligible_n=0, total_n=len(subset), null_reason=("missing_consensus_prediction" if not consensus_available else "missing_consensus_ranking")
         )
         metrics[f"{code}.set_f1_observed_field_macro"] = metric_record(
             f"{code}.set_f1_observed_field_macro", finite_mean(row["f1"] for row in subset), aggregation="observed_image_attribute_macro", eligible_n=len(subset), total_n=len(dataset_rows), null_reason="no_evaluable_reference_labels"
@@ -416,13 +464,19 @@ def evaluate_visual_attribute_extraction(
             )
             for source in ("consensus", "plip", "conch"):
                 field = f"{source}_abstention"
+                source_eligible_n = sum(row.get(field) is not None for row in unverified)
+                null_reason = (
+                    "no_reference_unverified_fields"
+                    if not unverified
+                    else f"missing_{source}_prediction"
+                )
                 metrics[f"I.reference_unverified_{source}_abstention_rate"] = metric_record(
                     f"I.reference_unverified_{source}_abstention_rate",
                     finite_mean(row.get(field) for row in unverified),
                     aggregation="reference_unverified_field_macro",
-                    eligible_n=sum(row.get(field) is not None for row in unverified),
+                    eligible_n=source_eligible_n,
                     total_n=len(unverified),
-                    null_reason="no_reference_unverified_fields",
+                    null_reason=null_reason,
                 )
 
     per_attribute: list[dict[str, Any]] = []
@@ -435,6 +489,7 @@ def evaluate_visual_attribute_extraction(
                 "dataset": dataset,
                 "attribute": attribute,
                 "support": len(subset),
+                "final_output_any_hit": finite_mean(row["final_output_any_hit"] for row in subset),
                 "consensus_any_hit": finite_mean(row["consensus_any_hit"] for row in subset),
                 "set_f1": finite_mean(row["f1"] for row in subset),
                 "plip_conch_agreement": finite_mean(row["plip_conch_agree"] for row in subset),
@@ -465,6 +520,7 @@ def evaluate_visual_attribute_extraction(
                 "case_class": first.get("case_class"),
                 "observed_attribute_count": len(subset),
                 "evaluated_attribute_count": len(evaluated_subset),
+                "final_output_any_hit": finite_mean(row.get("final_output_any_hit") for row in evaluated_subset),
                 "consensus_any_hit": finite_mean(row.get("consensus_any_hit") for row in evaluated_subset),
                 "set_f1": finite_mean(row.get("f1") for row in evaluated_subset),
                 "status": "evaluated" if evaluated_subset else Counter(row.get("status") for row in subset).most_common(1)[0][0],
@@ -501,6 +557,11 @@ def evaluate_visual_attribute_extraction(
                 bool(row.get("pseudo_label_conflict")) for row in rows if row.get("dataset") == "bracs_pseudo"
             ),
             "label_map_version": label_map_document.get("version"),
+            "model_availability": {
+                "backend": extraction_backend,
+                "available_models": sorted(available_models),
+                "consensus_available": consensus_available,
+            },
         },
         "errors": errors + [row for row in rows if row.get("status") not in {"evaluated", "no_gt", "reference_unverified"}],
     }
@@ -517,6 +578,7 @@ def _strata_summary(rows: list[dict[str, Any]], dataset: str, keys: tuple[str, .
                     "stratum": key,
                     "value": value,
                     "support": len(subset),
+                    "final_output_any_hit": finite_mean(row["final_output_any_hit"] for row in subset),
                     "consensus_any_hit": finite_mean(row["consensus_any_hit"] for row in subset),
                     "set_f1": finite_mean(row["f1"] for row in subset),
                 }

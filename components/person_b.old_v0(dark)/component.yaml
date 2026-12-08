@@ -1,0 +1,15 @@
+name: knowledge_retrieval
+owner: person_B
+version: 0.4.0
+inputs: [A.Literature@2.0, D.DxPairs@2.0]
+outputs: [A.Literature@2.0, F.Chunks@2.0]
+source_inputs: [cleanSections_metaList_2511250157.json]
+runtime:
+  python: "3.12"
+  gpu: false
+  cpu: 1
+  memory_gb: 6
+models: [ModernPubMedBERT]
+entrypoints:
+  - python -m components.person_b.prepare_literature
+  - python -m components.person_b.knowledge_retrieval

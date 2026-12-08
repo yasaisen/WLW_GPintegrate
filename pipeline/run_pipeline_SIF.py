@@ -25,8 +25,8 @@ SIF_IMAGES = {
     "query_generation": ("WLW_SIF_PERSON_A", "wlw-person-a_0.10.0.sif"),
     "knowledge_retrieval": ("WLW_SIF_PERSON_B", "wlw-person-b_0.5.0.sif"),
     "interest_pattern": ("WLW_SIF_PERSON_C", "wlw-person-c_0.5.0.sif"),
-    "visual_attribute_extraction": ("WLW_SIF_PERSON_D", "wlw-person-d_0.4.0.sif"),
-    "visual_filter": ("WLW_SIF_PERSON_D", "wlw-person-d_0.4.0.sif"),
+    "visual_attribute_extraction": ("WLW_SIF_PERSON_D", "wlw-person-d_2.3.0.sif"),
+    "visual_filter": ("WLW_SIF_PERSON_D", "wlw-person-d_2.3.0.sif"),
     "clee": ("WLW_SIF_PERSON_E", "wlw-person-e_1.2.0.sif"),
 }
 

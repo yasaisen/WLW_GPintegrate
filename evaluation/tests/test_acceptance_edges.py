@@ -6,7 +6,6 @@ import pytest
 from shapely.affinity import scale
 from shapely.geometry import box
 
-from components.person_d.mapping import LabelMap
 from contracts.runtime import ContractError
 from evaluation.common.artifacts import (
     clee_score,
@@ -30,6 +29,7 @@ from evaluation.common.metric_evidence import (
     compare_frameworks,
 )
 from evaluation.common.io_utils import write_csv
+from evaluation.common.label_mapping import LabelMap
 from evaluation.common.metric_retrieval import (
     _failed_condition_row,
     _flatten_conditions,
@@ -246,6 +246,41 @@ def test_sparse_multilabel_attribute_and_missing_scores() -> None:
     assert rows[0]["consensus_top1_hit"] is None
     assert rows[0]["plip_hit_at_3"] is None
     assert rows[0]["conch_hit_at_3"] is None
+
+
+def test_single_model_attribute_is_not_reported_as_consensus_or_model_agreement() -> None:
+    rows = _evaluate_image_attribute(
+        dataset="golden",
+        image_id="image",
+        case_id=None,
+        case_class="ADH",
+        strata={},
+        reference_attrs={"Attribute": ["A"]},
+        prediction_roi={
+            "visualAttrs": {"Category": {"Attribute": ["A"]}},
+            "visualAttrs_info": {
+                "models": {
+                    "CONCH": {
+                        "Category": {
+                            "Attribute": {
+                                "prediction": ["A"],
+                                "scores": {"A": 0.9, "B": 0.1},
+                            }
+                        }
+                    }
+                }
+            },
+        },
+        categories={"Attribute": "Category"},
+        label_map=_label_map(),
+        options={"Attribute": {"A", "B"}},
+        consensus_available=False,
+    )
+    assert rows[0]["final_output_any_hit"] == 1
+    assert rows[0]["consensus_any_hit"] is None
+    assert rows[0]["plip_abstention"] is None
+    assert rows[0]["conch_abstention"] is False
+    assert rows[0]["plip_conch_agree"] is None
 
 
 def test_attribute_missing_prediction_unable_to_confirm_and_unsupported() -> None:

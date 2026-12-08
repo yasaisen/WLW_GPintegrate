@@ -99,13 +99,13 @@ COMPONENTS = {
     "visual_attribute_extraction": {
         "module": "components.person_d.visual_attribute_extraction",
         "image_env": "WLW_IMAGE_PERSON_D",
-        "image": "wlw/person-d:0.4.0-lab24-production",
+        "image": "wlw/person-d:2.3.0-lab24-production",
         "gpu": True,
     },
     "visual_filter": {
         "module": "components.person_d.matching_filter",
         "image_env": "WLW_IMAGE_PERSON_D",
-        "image": "wlw/person-d:0.4.0-lab24-production",
+        "image": "wlw/person-d:2.3.0-lab24-production",
         "gpu": False,
     },
     "clee": {

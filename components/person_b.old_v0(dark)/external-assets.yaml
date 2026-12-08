@@ -1,0 +1,22 @@
+assets:
+  - name: ModernPubMedBERT
+    kind: checkpoint
+    revision: sha256-tree-6fb4047fa1d18834ea71663d903309eb0d3ce4f1f06a6dde6362e92b8b736623
+    sha256: 6fb4047fa1d18834ea71663d903309eb0d3ce4f1f06a6dde6362e92b8b736623
+    size_bytes: 600477632
+    license: MIT
+    configured_by: configs/prepare_literature.default.json:embedding_model_path
+  - name: cleanSections-meta-list-2511250157
+    kind: corpus
+    revision: sha256-b4af62b04de8a9dff7f1c18ffebe4ea4a254c1f4437d389d9a1b1f01011abb6a
+    sha256: b4af62b04de8a9dff7f1c18ffebe4ea4a254c1f4437d389d9a1b1f01011abb6a
+    size_bytes: 1366747
+    configured_by: configs/prepare_literature.default.json:source_path
+  - name: RAG-kb-2511250157-ModernPubMedBERT
+    kind: generated_index
+    revision: kb-17ec898b237276c8
+    sha256: d02fe971fbfdc752502ba8e74d02dc472750934c9dde7ea2b321a1abb08b86fa
+    size_bytes: 1851265
+    configured_by:
+      - configs/prepare_literature.default.json:knowledge_base_path
+      - configs/default.json:knowledge_base_path

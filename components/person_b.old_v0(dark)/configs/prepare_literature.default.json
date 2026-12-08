@@ -1,0 +1,30 @@
+{
+  "component_version": "person-b/literature-preparation:0.4.0",
+  "corpus_id": "who-breast-tumours-5e-2511250157",
+  "source_path": "../reference/person_b/checkpoint/cleanSections_metaList_2511250157.json",
+  "embedding_model_path": "../reference/person_b/checkpoint/ModernPubMedBERT",
+  "knowledge_base_path": "../reference/person_b/checkpoint/RAG_kb_2511250157_ModernPubMedBERT.npz",
+  "device": "auto",
+  "batch_size": 8,
+  "max_tokens": 2048,
+  "index_filters": {
+    "excluded_levels": [2],
+    "excluded_title_values": [
+      "1. Forewords and Introductions"
+    ],
+    "section_title_whitelist": [
+      "Definition",
+      "Localization",
+      "Clinical features",
+      "Histopathology",
+      "Cytology",
+      "Essential and desirable diagnostic criteria"
+    ],
+    "skip_blank_text": true,
+    "skip_literal_none": true
+  },
+  "bm25": {
+    "k1": 1.5,
+    "b": 0.75
+  }
+}

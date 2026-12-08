@@ -9,7 +9,7 @@ Two source layouts are accepted:
 
 The public CLI always launches the pinned Person D Docker environment.  The
 source documents are adapted in that container to one contract-valid
-``E.ROIs`` artifact per case.  PLIP and CONCH are loaded once for the whole
+``E.ROIs`` artifact per case.  CONCH is loaded once for the whole
 invocation, and one ``J_attributes.json`` is written per case.  Person D's
 matching stage is deliberately not imported or executed.
 """
@@ -47,13 +47,13 @@ from contracts.runtime import validate_artifact
 
 DEFAULT_ARTIFACTS = RUN_ROOT / "output" / "Dpipeline"
 DEFAULT_CONFIG = ROOT / "components/person_d/configs/native.extraction_eval.json"
-DEFAULT_DOCKER_IMAGE = "wlw/person-d:0.4.0-lab24-production"
+DEFAULT_DOCKER_IMAGE = "wlw/person-d:2.3.0-lab24-production"
 LOGS = RUN_ROOT / "logs"
-ADAPTER_PRODUCER = "pipeline/person-d-roi-input-adapter:1.0.0"
+ADAPTER_PRODUCER = "pipeline/person-d-roi-input-adapter:2.0.0"
 SELECTION_REASON = "external_roi_supplied_for_visual_attribute_extraction"
 INPUT_FORMAT_DYNAMIC = "dynamic_metadata"
 INPUT_FORMAT_GOLDEN = "golden_dataset"
-GOLDEN_MPP_FALLBACK = 1.0
+MISSING_MPP_FALLBACK = 1.0
 
 
 @dataclass(frozen=True)
@@ -253,6 +253,7 @@ def _dynamic_case(
 
     output_blocks: list[dict[str, Any]] = []
     seen_global_indices: set[int] = set()
+    imputed_mpp_indices: list[int] = []
     roi_count = 0
     stain_ordinal = 0
     for block_ordinal, raw_block in enumerate(blocks):
@@ -322,7 +323,12 @@ def _dynamic_case(
                         f"{context} declares main_info.roi_wh={declared_size!r}, "
                         f"but the crop is {width} x {height}"
                     )
-                mpp = _positive_mpp(main_info.get("mpp"), context=context)
+                raw_mpp = main_info.get("mpp")
+                if raw_mpp is None:
+                    mpp: float | list[float] = MISSING_MPP_FALLBACK
+                    imputed_mpp_indices.append(global_idx)
+                else:
+                    mpp = _positive_mpp(raw_mpp, context=context)
                 crop_info = _crop_info(image_path, width, height, mpp)
                 local_idx = raw_roi.get("local_idx")
                 if local_idx is None:
@@ -395,6 +401,8 @@ def _dynamic_case(
         "input_format": INPUT_FORMAT_DYNAMIC,
         "source_case_id": case_id,
         "labels_supplied_to_model": False,
+        "missing_mpp_fallback": MISSING_MPP_FALLBACK,
+        "imputed_mpp_global_indices": imputed_mpp_indices,
     }
     output_case = {
         "sample_idx": raw_case.get("sample_idx", 0),
@@ -420,17 +428,25 @@ def _dynamic_case(
             "data_mode": "evaluation",
             "DxItem_list": deepcopy(list(document.get("DxItem_list", []))),
             "reference_versions": {
-                "source_input": _source_reference(
+                "source_input": {
+                    **_source_reference(
                     source_path=source_path,
                     source_sha256=source_sha256,
                     input_format=INPUT_FORMAT_DYNAMIC,
-                )
+                    ),
+                    "missing_mpp_fallback": MISSING_MPP_FALLBACK,
+                }
             },
             "case_list": [output_case],
         },
     }
     validate_artifact(e_artifact, "E.ROIs")
-    return PreparedCase(case_id=case_id, e_artifact=e_artifact, roi_count=roi_count)
+    return PreparedCase(
+        case_id=case_id,
+        e_artifact=e_artifact,
+        roi_count=roi_count,
+        imputed_mpp_count=len(imputed_mpp_indices),
+    )
 
 
 def _golden_case(
@@ -447,13 +463,12 @@ def _golden_case(
     image_path = _resolve_image_path(record.get("img_path"), source_path, context=context)
     width, height = _image_size(image_path, context=context)
     raw_mpp = record.get("MPP")
-    imputed = not (
-        isinstance(raw_mpp, (int, float))
-        and not isinstance(raw_mpp, bool)
-        and math.isfinite(float(raw_mpp))
-        and float(raw_mpp) > 0
+    imputed = raw_mpp is None
+    mpp = (
+        MISSING_MPP_FALLBACK
+        if imputed
+        else _positive_mpp(raw_mpp, context=context)
     )
-    mpp = GOLDEN_MPP_FALLBACK if imputed else float(raw_mpp)
     crop_info = _crop_info(image_path, width, height, mpp)
     roi_id = f"{case_id}-roi-000000"
     img_idx = record.get("img_idx")
@@ -468,7 +483,7 @@ def _golden_case(
             "labels_supplied_to_model": False,
             "excluded_label_fields": ["attr_list", "type", "diagnosis"],
             "mpp_imputed": imputed,
-            "mpp_value": mpp,
+            "mpp_value": deepcopy(mpp),
         }
     }
     output_case = {
@@ -517,7 +532,7 @@ def _golden_case(
         source_sha256=source_sha256,
         input_format=INPUT_FORMAT_GOLDEN,
     )
-    source_reference["missing_mpp_fallback"] = GOLDEN_MPP_FALLBACK
+    source_reference["missing_mpp_fallback"] = MISSING_MPP_FALLBACK
     e_artifact = {
         "contract": "E.ROIs",
         "schema_version": "2.0",
