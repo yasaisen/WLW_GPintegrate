@@ -54,7 +54,7 @@ Build and test:
 ```bash
 docker build --no-cache \
   -f components/person_d/Dockerfile \
-  -t wlw/person-d:2.3.0-lab24-production .
+  -t wlw/person-d:2.3.1-lab24-production .
 
 python -m unittest discover -s components/person_d/tests -v
 python -m unittest tests.test_d_pipeline -v

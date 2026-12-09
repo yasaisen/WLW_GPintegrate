@@ -1,8 +1,21 @@
 """Person D J.VisualAttributes + G.VisualAttributeQueries -> H.MatchedROIs.
 
-Legality is evaluated independently for every ROI/query pair.  Only strict
-Must_True and Must_False conditions can select or reject an ROI; softer
-conditions remain descriptive and never replace the Must gates.
+Legality is evaluated independently for every ROI/query pair with the
+``any_positive_condition_hit`` policy:
+
+* every predicted label of every attribute is looked up in the query criteria;
+* a label whose condition is ``Must_True``, ``High_Possibly_True`` or
+  ``Low_Possibly_True`` is a positive hit, ``Must_False`` is a Must_False hit,
+  and ``Negligible``/``Not_Mentioned``/labels without a condition (for example
+  ``Unable to confirm``) are neutral;
+* an ROI is selected when it has at least one positive hit.  Must_False hits
+  never veto a positive hit, and an ROI without any positive hit is rejected
+  (the reason records whether Must_False hits were present).
+
+Criteria without any positive condition therefore reject every ROI.
+``score`` is the positive-hit share of the ROI's predicted labels on
+criteria attributes; it is recorded for offline ranking only and does not
+change the selection rule.
 """
 
 from __future__ import annotations
@@ -154,40 +167,51 @@ def _candidate_from_inputs(
     return {"visualAttrs": visual_attrs}
 
 
-def evaluate_must_conditions(
-    observed: Mapping[str, Any], criteria: Mapping[str, Any]
-) -> tuple[bool, bool, list[str], list[str]]:
-    """Require every Must_True and forbid every observed Must_False."""
+POLICY = "any_positive_condition_hit"
+POSITIVE_CONDITIONS = frozenset(
+    {"Must_True", "High_Possibly_True", "Low_Possibly_True"}
+)
 
-    must_true_passed = True
-    must_false_passed = True
-    matched: list[str] = []
-    failed: list[str] = []
+
+def evaluate_condition_hits(
+    observed: Mapping[str, Any], criteria: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Count positive / Must_False / neutral hits of one ROI against criteria."""
+
+    positive: list[str] = []
+    must_false: list[str] = []
+    observed_labels = 0
     for category, features in criteria["visualAttrs"].items():
         observed_features = observed.get(category, {})
         for feature, definition in features.items():
             raw_present = observed_features.get(feature, [])
-            present = set(raw_present if isinstance(raw_present, list) else [raw_present])
-            for option, condition in definition["conditions"].items():
+            present = raw_present if isinstance(raw_present, list) else [raw_present]
+            conditions = definition["conditions"]
+            for option in dict.fromkeys(present):
+                observed_labels += 1
                 label = f"{category}.{feature}={option}"
-                if condition == "Must_True":
-                    if option in present:
-                        matched.append(label)
-                    else:
-                        must_true_passed = False
-                        failed.append(f"missing:{label}")
+                condition = conditions.get(option)
+                if condition in POSITIVE_CONDITIONS:
+                    positive.append(f"{label}:{condition}")
                 elif condition == "Must_False":
-                    if option in present:
-                        must_false_passed = False
-                        failed.append(f"forbidden:{label}")
-                    else:
-                        matched.append(f"absent:{label}")
-    return (
-        must_true_passed,
-        must_false_passed,
-        sorted(matched),
-        sorted(failed),
-    )
+                    must_false.append(f"{label}:Must_False")
+    selected = bool(positive)
+    if selected:
+        reason = "positive_condition_hit"
+    elif must_false:
+        reason = "no_positive_hit_must_false_present"
+    else:
+        reason = "no_positive_or_must_false_hit"
+    return {
+        "selected": selected,
+        "reason": reason,
+        "n_positive_hits": len(positive),
+        "n_must_false_hits": len(must_false),
+        "n_observed_labels": observed_labels,
+        "score": len(positive) / observed_labels if observed_labels else 0.0,
+        "matched_attributes": sorted(positive),
+        "failed_attributes": sorted(must_false),
+    }
 
 
 def _base_event(
@@ -256,7 +280,7 @@ def build_h_artifact(
         "visual_attributes_matching_filter": {
             "producer": producer,
             "scope": "roi_x_query",
-            "policy": "strict_must_true_and_must_false",
+            "policy": POLICY,
         },
     }
     candidate = payload["candidateReference"]["visualAttrs"]
@@ -282,30 +306,20 @@ def build_h_artifact(
             elif not extracted:
                 event["reason"] = "visual_attributes_not_extracted"
             else:
-                true_passed, false_passed, matched, failed = (
-                    evaluate_must_conditions(
-                        roi["visualAttrs"], query["diagnosticCriteria"]
-                    )
+                hits = evaluate_condition_hits(
+                    roi["visualAttrs"], query["diagnosticCriteria"]
                 )
-                selected = true_passed and false_passed
                 event.update(
                     {
-                        "status": "selected" if selected else "rejected",
-                        "selected": selected,
-                        "reason": (
-                            "must_conditions_met"
-                            if selected
-                            else "required_visual_attributes_missing"
-                            if not true_passed
-                            else "forbidden_visual_attributes_present"
-                        ),
-                        "score": 1.0 if selected else 0.0,
-                        "threshold": 1.0,
-                        "comparison": ">=",
-                        "must_true_passed": true_passed,
-                        "must_false_passed": false_passed,
-                        "matched_attributes": matched,
-                        "failed_attributes": failed,
+                        "status": "selected" if hits["selected"] else "rejected",
+                        "selected": hits["selected"],
+                        "reason": hits["reason"],
+                        "score": hits["score"],
+                        "n_positive_hits": hits["n_positive_hits"],
+                        "n_must_false_hits": hits["n_must_false_hits"],
+                        "n_observed_labels": hits["n_observed_labels"],
+                        "matched_attributes": hits["matched_attributes"],
+                        "failed_attributes": hits["failed_attributes"],
                     }
                 )
             roi["selection_history"].append(event)
@@ -322,7 +336,7 @@ def build_h_artifact(
 
 def main() -> None:
     args = cli_parser(
-        "丁: apply G visual-attribute Must conditions to J, per ROI"
+        "丁: select ROIs with any positive G condition hit in J, per ROI"
     ).parse_args()
     inputs = load_inputs(args.input, ["J.VisualAttributes", "G.VisualAttributeQueries"])
     artifact = build_h_artifact(

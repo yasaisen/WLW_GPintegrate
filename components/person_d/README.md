@@ -8,7 +8,7 @@ Person D 2.3 provides two CONCH decision policies inside the lab24 contracts:
 
 `visual_filter` remains the compatibility E+G->H entrypoint.
 
-## Production policy: `ensemble_assessability` (2.3.0, default)
+## Production policy: `ensemble_assessability` (2.3.0+, default)
 
 Selected by `extraction.decision_policy = "ensemble_assessability"` in
 `configs/native.json` and `configs/native.extraction_eval.json`. No model is
@@ -98,9 +98,25 @@ python -m components.person_d.matching_filter \
   --config components/person_d/configs/native.json
 ```
 
-Matching remains ROI-level. Every `Must_True` must be present and every
-observed `Must_False` rejects the ROI; softer conditions do not replace these
-gates. Multi-label v0 predictions are handled as ordinary sets.
+Matching is ROI-level and evaluated per ROI x query with policy
+`any_positive_condition_hit` (since 2.3.1):
+
+1. Each predicted label of each attribute is looked up in the query criteria.
+   `Must_True`, `High_Possibly_True` and `Low_Possibly_True` are positive hits;
+   `Must_False` is a Must_False hit; `Negligible`, `Not_Mentioned` and labels
+   without a condition (e.g. `Unable to confirm`) are neutral.
+2. The ROI is selected when it has at least one positive hit. Must_False hits
+   on other attributes do not veto it.
+3. Without any positive hit the ROI is rejected, with reason
+   `no_positive_hit_must_false_present` or `no_positive_or_must_false_hit`.
+   Criteria with no positive condition therefore reject every ROI.
+4. Each event records `n_positive_hits`, `n_must_false_hits`,
+   `n_observed_labels`, the hit labels, and `score = n_positive_hits /
+   n_observed_labels` (for offline ranking only; selection is `n_positive_hits >= 1`).
+
+Multi-label predictions are handled as sets (each distinct label counted once).
+2.3.0 used the strict `strict_must_true_and_must_false` policy (all Must_True
+present and no Must_False); extraction is unchanged between 2.3.0 and 2.3.1.
 
 ## Assets and Docker
 
@@ -111,7 +127,7 @@ prompt metadata listed in `external-assets.yaml`.
 ```bash
 docker build --no-cache \
   -f components/person_d/Dockerfile \
-  -t wlw/person-d:2.3.0-lab24-production .
+  -t wlw/person-d:2.3.1-lab24-production .
 
 python -m unittest discover -s components/person_d/tests -v
 ```

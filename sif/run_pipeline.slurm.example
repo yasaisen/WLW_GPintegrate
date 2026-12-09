@@ -55,7 +55,7 @@ echo "===== Person D external assets ====="
 "$WLW_SIF_RUNTIME" exec --cleanenv --no-home --pwd /app \
   --bind "$reference_root:/reference:ro" \
   --bind "$run_root:/run:rw" \
-  "$WLW_SIF_DIR/wlw-person-d_2.3.0.sif" \
+  "$WLW_SIF_DIR/wlw-person-d_2.3.1.sif" \
   python -m components.person_d.verify_assets \
     --config /app/components/person_d/configs/native.json
 

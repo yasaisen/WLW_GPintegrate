@@ -94,7 +94,7 @@ python pipeline/run_Dpipeline.py \
   --input ../analysis/goldenDataset_cleaned_v1.0_2603271640.json
 ```
 
-此 runner 固定使用 `wlw/person-d:2.3.0-lab24-production` Docker image 與 GPU，不依賴啟動它的
+此 runner 固定使用 `wlw/person-d:2.3.1-lab24-production` Docker image 與 GPU，不依賴啟動它的
 Python/conda 環境載入 Person D 模型。可用 `WLW_IMAGE_PERSON_D` 覆寫 image。整次 invocation 只啟動
 一個 container 並載入一次 CONCH；每個 case 的結果寫至
 `run/output/Dpipeline/<input-namespace>/cases/<case_id>/J_attributes.json`。
@@ -240,7 +240,7 @@ CaseList ─> Person C／WSI ROI 提案 ─> [E] ─> Person D／Visual Attribut
 3. Person A 結合 D 與 F，以逐 chunk 的條件分類器（凍結 Osler-4B + 6 類 head）產生視覺屬性條件 G。
 4. Person C 獨立讀取 WSI，以 CONCH 特徵與 vMF 分群提出候選 ROI，產生 E。
 5. Person D 對 E 的每個 ROI 執行 CONCH sliding-window 視覺屬性抽取，落盤成 J。
-6. Person D 的獨立 matching 程式只讀 J 與 G，依嚴格 Must 條件產生 H。
+6. Person D 的獨立 matching 程式只讀 J 與 G：ROI 任一預測 label 命中 Must_True／High_Possibly_True／Low_Possibly_True 即通過（Must_False 不否決），產生 H。
 7. Person E 結合 D 與 H，以 CLEE 決定最後的證據 ROI，產生 I。
 
 `pipeline/run_pipeline.py` 會把多案例輸入拆成單案 artifact；每個 D–J 檔案只包含一個 `case_id`，
@@ -396,7 +396,7 @@ Production runner 期待以下 image tags：
 wlw/person-a:0.11.0-lab25-production
 wlw/person-b:0.5.1-lab25-production
 wlw/person-c:0.1.0-lab23-production
-wlw/person-d:2.3.0-lab24-production
+wlw/person-d:2.3.1-lab24-production
 wlw/person-e:1.2.0-lab24-production
 ```
 
@@ -406,7 +406,7 @@ wlw/person-e:1.2.0-lab24-production
 docker build -f components/person_a/Dockerfile -t wlw/person-a:0.11.0-lab25-production .
 docker build -f components/person_b/Dockerfile -t wlw/person-b:0.5.1-lab25-production .
 docker build -f components/person_c/Dockerfile -t wlw/person-c:0.1.0-lab23-production .
-docker build -f components/person_d/Dockerfile -t wlw/person-d:2.3.0-lab24-production .
+docker build -f components/person_d/Dockerfile -t wlw/person-d:2.3.1-lab24-production .
 docker build -f components/person_e/Dockerfile -t wlw/person-e:1.2.0-lab24-production .
 ```
 
@@ -485,8 +485,8 @@ docker compose -f integration/compose.yaml config --quiet
 ```
 
 各元件另有自己的測試與資產驗證命令。例如 Person C 的完整測試應在其 image 中執行；Person D
-測試會核對 prompts 與 CONCH checkpoint digest，並驗證 all-query aggregation、MPP、視窗與 strict
-Must matching。
+測試會核對 prompts 與 CONCH checkpoint digest，並驗證 all-query aggregation、MPP、視窗與
+`any_positive_condition_hit` matching。
 
 一次 production run 完成後，建議至少確認：
 
@@ -494,13 +494,13 @@ Must matching。
 2. `completed_cases` 數量與輸入案例相同，每案有七筆 execution records。
 3. D–J 的 `producer`、`case_id` 與 `reference_versions` 符合預期。
 4. G 的 `reference_versions.chunkwise_condition_generation` 存在，`condition_mode` 符合預期，且 `model_integrity.integrity_verified=true`。
-5. J 的 `models_loaded=true`，且 H 記錄 `strict_must_true_and_must_false` matching policy。
+5. J 的 `models_loaded=true`，且 H 記錄 `any_positive_condition_hit` matching policy。
 6. I 的 `execution_statuses`、evaluated／selected／skipped 計數與 ROI `selection_history` 一致。
 
 ## 結果判讀與限制
 
 - Pipeline exit code 0 表示所有元件與 artifact 都成功完成，不表示每個案例一定有 ROI 通過 D 或 E。
-- Person D 可能在模型已實際執行後，因 Must_True 未滿足或命中 Must_False 而選出 0 個 ROI；應查看
+- Person D 可能在模型已實際執行後，因沒有任何 ROI 命中陽性條件（G 沒有陽性條件時必然如此）而選出 0 個 ROI；應查看
   J 的 option/query 分數與 H 的 selection events，不要把合法空結果當成 crash。
 - Person E 若收到 0 個 eligible ROI，會合法地回報 `skipped_no_eligible_rois`，不會為了產生非空結果而
   繞過上游門檻。

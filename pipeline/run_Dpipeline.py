@@ -47,7 +47,7 @@ from contracts.runtime import validate_artifact
 
 DEFAULT_ARTIFACTS = RUN_ROOT / "output" / "Dpipeline"
 DEFAULT_CONFIG = ROOT / "components/person_d/configs/native.extraction_eval.json"
-DEFAULT_DOCKER_IMAGE = "wlw/person-d:2.3.0-lab24-production"
+DEFAULT_DOCKER_IMAGE = "wlw/person-d:2.3.1-lab24-production"
 LOGS = RUN_ROOT / "logs"
 ADAPTER_PRODUCER = "pipeline/person-d-roi-input-adapter:2.0.0"
 SELECTION_REASON = "external_roi_supplied_for_visual_attribute_extraction"

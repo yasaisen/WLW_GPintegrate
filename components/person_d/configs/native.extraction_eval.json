@@ -1,5 +1,5 @@
 {
-  "component_version": "person-d/conch-prompt-ensemble:2.3.0-extraction-eval",
+  "component_version": "person-d/conch-prompt-ensemble:2.3.1-extraction-eval",
   "mode": "native",
   "device": "cuda",
   "extraction": {
