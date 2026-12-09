@@ -40,7 +40,7 @@ conda run -n MVLM_WLW python evaluation/Exp-4/evaluator.py \
   --run-root-k7 ../run/output/ABpipeline_chunk7 \
   --mapping-table ../analysis/Histologic_Type_mappingTable.json \
   --criteria-ref '../analysis/[typeLevel]visualAttrs_v1.2.1_2603241656.json' \
-  --relevance-judgments ../analysis/retrieval_judgments.json \
+  --relevance-judgments ../analysis/retrieval_judgments_v3.json \
   --output-dir ../run/evaluation_v2/Exp-4
 
 conda run -n MVLM_WLW python evaluation/Exp-5/evaluator.py \
@@ -57,16 +57,21 @@ conda run -n MVLM_WLW python evaluation/Exp-6/evaluator.py \
   --output-dir ../run/evaluation_v2/Exp-6
 ```
 
+Exp-4 預設使用 `retrieval_judgments_v3.json`：以 `Histologic_Type_mappingTable.json` 為錨點（對應條目的常用章節 = 2；
+對應條目的 Definition／Subtype(s)，或其他條目常用章節中帶鑑別語境提及該診斷 = 1；其餘 = 0），涵蓋六類有檢索的 query（含 PB），
+仍為規則初評、未經人工核可。舊版五類 `retrieval_judgments.json`（v2）保留供對照。
 Exp-4 judgment 以 `query_key + document_sha256` 為主鍵，`query_key + content_only_sha256` 為 fallback。
 `chunk_id` 僅保留追查用途。任何沒有 judgment 的實際檢索內容一律輸出 `missing_judgment`，不會自動給
-Grade 0；五類 judgment 不完整時，完整 Content Hit、MRR 與 nDCG 為 N/A。
+Grade 0；有檢索的類別 judgment 不完整時，完整 Content Hit、MRR 與 nDCG 為 N/A。
 
 ## 修正版指標語意
 
 - Exp-1～3：固定 Top-K 只有在該案所有 submitted ROI 都有有限的 CLEE layer-0 score 時才計算；
   G selectivity 以同案 target/other CER 差值聚合，另保留清楚命名的未配對平均差。
 - Exp-4：Retrieval（F）與 Generation（G）分開判定；G 失敗不會抹除有效的 F 檢索結果。所有
-  content relevance 指標另要求五類完整、人工核可且 K=3/5/7 union pool 已確認。
+  content relevance 指標另要求有檢索的類別完整、人工核可且 K=3/5/7 union pool 已確認。
+  Exp-4 評估七類：N 依設計沒有文獻檢索（B 為 `not_applicable`，B macro 只計六類）；C 主要 macro 為七類，
+  另發布 `_model_generated`（排除直接複製 reference 的 N）與 `_five_class`（舊版五類）兩種 macro。
 - Exp-5：正式 production scope 是 `Histologic_Type`；全 38 DxItems 為交付覆蓋診斷。數值以
   DxItem 與非數值識別欄位獨立配對，分別發布 coverage、unit correctness 與 mm/%/unitless MAE。
 - Exp-6：多標籤 consensus 指標名為 `consensus_any_hit`；沒有排序資訊的

@@ -9,6 +9,8 @@ TOP_K = (1, 3, 5, 10)
 
 SEVEN_CLASSES = ("N", "PB", "UDH", "FEA", "ADH", "DCIS", "IC")
 FIVE_CLASSES = ("UDH", "FEA", "ADH", "DCIS", "IC")
+# Exp-4: classes without literature retrieval by design (Normal(N) uses a type-level default).
+NO_RETRIEVAL_CLASSES = ("N",)
 
 CLASS_NAMES = {
     "N": "Normal(N)",

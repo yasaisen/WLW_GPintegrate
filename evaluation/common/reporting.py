@@ -158,7 +158,9 @@ def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str
         lines.extend(
             [
                 f"- Relevance judgment `human_verified={judgment.get('human_verified')}`；目前內容指標僅能依該狀態解讀。",
-                "- `missing_judgment` 不會自動當 Grade 0；任一主查詢不完整時，五類 macro Content Hit/MRR/nDCG 為 N/A。",
+                "- 評估七類（N、PB、UDH、FEA、ADH、DCIS、IC）。N 依設計沒有文獻檢索，B 標為 `not_applicable`；B 的 macro 只計有檢索的六類。",
+                "- `missing_judgment` 不會自動當 Grade 0；任一有檢索的主查詢不完整時，macro Content Hit/MRR/nDCG 為 N/A。",
+                "- C 的主要 macro 為七類；`_model_generated` 排除直接複製 reference 的 criteria（N 的 typeLevel 預設與 reference 完全相同，會灌高分數）；`_five_class` 為舊版五類，可與先前結果比較。",
                 "- 常用章節命中只作 coverage 描述，不能代替 relevance grade。",
                 "- C 是與固定 type-level reference 的一致性，不是臨床正確率。",
             ]

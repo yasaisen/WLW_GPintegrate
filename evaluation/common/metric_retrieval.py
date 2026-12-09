@@ -6,7 +6,22 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .artifacts import case_class, dx_pair, load_artifact, manifest_case_status
-from .constants import CONDITION_LABELS, FIVE_CLASSES, INFORMATIVE_LABELS, MUST_LABELS, class_abbreviation
+from .constants import (
+    CONDITION_LABELS,
+    FIVE_CLASSES,
+    INFORMATIVE_LABELS,
+    MUST_LABELS,
+    NO_RETRIEVAL_CLASSES,
+    SEVEN_CLASSES,
+    class_abbreviation,
+)
+
+# Exp-4 evaluates all seven Histologic_Type classes. Retrieval (B) is scored only for classes that
+# have literature retrieval; generation (C) is scored for all seven, with extra macro views that
+# exclude reference-copied criteria and restrict to the original five classes.
+EVAL_CLASSES = SEVEN_CLASSES
+RETRIEVAL_CLASSES = tuple(c for c in SEVEN_CLASSES if c not in NO_RETRIEVAL_CLASSES)
+REFERENCE_COPIED_SOURCES = {"typeLevel_default"}
 from .gt_loaders import load_criteria_reference, load_retrieval_judgments
 from .io_utils import load_json, metric_record, sha256_text
 from .statistics import confusion_matrix, finite_mean, prf
@@ -76,6 +91,20 @@ def _extract_generated_criteria(artifact: Mapping[str, Any]) -> tuple[dict[str, 
     if not isinstance(criteria, Mapping):
         return None, "missing_diagnostic_criteria"
     return dict(criteria), None
+
+
+def _condition_source(artifact: Mapping[str, Any]) -> str | None:
+    """Histologic_Type condition source recorded by the generator, if any (e.g. typeLevel_default)."""
+
+    references = artifact.get("payload", {}).get("reference_versions", {})
+    generation = references.get("chunkwise_condition_generation") if isinstance(references, Mapping) else None
+    if not isinstance(generation, Mapping):
+        return None
+    by_pair = generation.get("option_provenance_by_dx_pair")
+    if not isinstance(by_pair, Mapping) or len(by_pair) != 1:
+        return None
+    entry = next(iter(by_pair.values()))
+    return entry.get("condition_source") if isinstance(entry, Mapping) else None
 
 
 def _failed_condition_row(k: int, diagnosis: str, reason: str) -> dict[str, Any]:
@@ -158,7 +187,7 @@ def evaluate_retrieval_and_conditions(
                 except Exception as exc:
                     errors.append({"k": k, "case_id": case_id, "status": "invalid_artifact", "reason": str(exc)})
 
-        for diagnosis in FIVE_CLASSES:
+        for diagnosis in EVAL_CLASSES:
             query_key = _query_key(diagnosis)
             candidates = sorted(class_to_cases.get(diagnosis, []))
             case_id = candidates[0] if len(candidates) == 1 else None
@@ -200,9 +229,13 @@ def evaluate_retrieval_and_conditions(
             case_dir = case_dirs[case_id]
             chunks: list[dict[str, Any]] = []
             f_artifact: Mapping[str, Any] | None = None
+            retrieval_applicable = diagnosis in RETRIEVAL_CLASSES
             try:
                 f_artifact = load_artifact(case_dir / "F_chunks.json", "F.Chunks")
-                chunks = _validated_retrieval_chunks(f_artifact, k)
+                if retrieval_applicable:
+                    chunks = _validated_retrieval_chunks(f_artifact, k)
+                elif f_artifact.get("payload", {}).get("chunks"):
+                    raise ValueError(f"{diagnosis} has no literature retrieval but F carries chunks")
             except Exception as exc:
                 base["retrieval_failure_reason"] = "missing_or_invalid_f_chunks"
                 errors.append({"k": k, "case_id": case_id, "status": "invalid_artifact", "reason": str(exc)})
@@ -259,6 +292,8 @@ def evaluate_retrieval_and_conditions(
 
             retrieval_valid = len(chunks) == k
             complete = retrieval_valid and all(grade is not None for grade in grades)
+            if not retrieval_applicable:
+                retrieval_valid = complete = False
             positive_ranks = [rank for rank, grade in enumerate(grades, start=1) if grade is not None and grade >= 1]
             hit = int(bool(positive_ranks)) if complete else None
             strong_hit = int(any(grade == 2 for grade in grades)) if complete else None
@@ -270,6 +305,7 @@ def evaluate_retrieval_and_conditions(
                 {
                     "status": "evaluated" if complete else ("missing_judgment" if retrieval_valid else "failed"),
                     "retrieval_status": "evaluated" if complete else ("missing_judgment" if retrieval_valid else "failed"),
+                    "retrieval_applicable": retrieval_applicable,
                     "retrieved_n": len(chunks),
                     "judged_n": sum(grade is not None for grade in grades),
                     "missing_judgment_n": sum(grade is None for grade in grades),
@@ -295,12 +331,29 @@ def evaluate_retrieval_and_conditions(
                 }
             )
 
+            if not retrieval_applicable and "retrieval_failure_reason" not in base:
+                base.update(
+                    {
+                        "status": "not_applicable",
+                        "retrieval_status": "not_applicable",
+                        "retrieval_failure_reason": "no_literature_retrieval_for_class",
+                        "category_hit": None,
+                        "preferred_section_hit": None,
+                        "duplicate_chunk_ratio": None,
+                        "missing_judgment_rate": None,
+                        "strong_relevant_chunk_count": None,
+                    }
+                )
+
             g_path = case_dir / "G_queries.json"
+            condition_source = None
             if not g_path.is_file():
                 condition_row = _failed_condition_row(k, diagnosis, "missing_g_queries")
             else:
                 try:
-                    criteria, criteria_error = _extract_generated_criteria(load_artifact(g_path, "G.VisualAttributeQueries"))
+                    g_artifact = load_artifact(g_path, "G.VisualAttributeQueries")
+                    criteria, criteria_error = _extract_generated_criteria(g_artifact)
+                    condition_source = _condition_source(g_artifact)
                 except Exception as exc:
                     criteria, criteria_error = None, f"invalid_g_queries:{exc}"
                 reference = criteria_reference.get(diagnosis)
@@ -350,14 +403,17 @@ def evaluate_retrieval_and_conditions(
                         "not_mentioned_rate": sum(label == "Not_Mentioned" for label in predicted.values()) / len(expected) if expected else None,
                         "informative_rate": sum(label in INFORMATIVE_LABELS for label in predicted.values()) / len(expected) if expected else None,
                     }
+            condition_row["condition_source"] = condition_source
+            condition_row["reference_copied"] = condition_source in REFERENCE_COPIED_SOURCES
             condition_rows_by_k[k].append(condition_row)
             base["generation_status"] = condition_row["status"]
+            base["condition_source"] = condition_source
             if condition_row["status"] != "evaluated":
                 base["generation_failure_reason"] = condition_row.get("reason") or condition_row["status"]
             per_query.append(base)
 
     k_comparison: list[dict[str, Any]] = []
-    for diagnosis in FIVE_CLASSES:
+    for diagnosis in EVAL_CLASSES:
         for left_k, right_k in ((3, 5), (5, 7), (3, 7)):
             left = criteria_by_class_k.get((diagnosis, left_k))
             right = criteria_by_class_k.get((diagnosis, right_k))
@@ -379,9 +435,9 @@ def evaluate_retrieval_and_conditions(
         judgment_document.get("pool_scope", {}).get("is_exp4_k3_k5_k7_union_verified") is True
     )
     for k in sorted(run_roots):
-        query_rows = [row for row in per_query if row["k"] == k]
+        query_rows = [row for row in per_query if row["k"] == k and row["diagnosis"] in RETRIEVAL_CLASSES]
         complete_rows = [row for row in query_rows if row.get("content_metrics_complete")]
-        all_content_complete = len(complete_rows) == len(FIVE_CLASSES)
+        all_content_complete = len(complete_rows) == len(RETRIEVAL_CLASSES)
         official_content_ready = all_content_complete and judgments_human_verified and judgment_union_verified
         for field, name in (("content_hit", "hit"), ("strong_hit", "strong_hit"), ("reciprocal_rank", "mrr"), ("ndcg", "ndcg")):
             all_values_defined = all(row.get(field) is not None for row in complete_rows)
@@ -400,7 +456,7 @@ def evaluate_retrieval_and_conditions(
             elif not all_values_defined:
                 null_reason = "undefined_query_metric_zero_idcg" if field == "ndcg" else "undefined_query_metric"
             metrics[f"B.{name}_at_{k}"] = metric_record(
-                f"B.{name}_at_{k}", value, aggregation="five_query_macro", eligible_n=len(complete_rows), total_n=len(FIVE_CLASSES),
+                f"B.{name}_at_{k}", value, aggregation="retrieval_query_macro", eligible_n=len(complete_rows), total_n=len(RETRIEVAL_CLASSES),
                 null_reason=null_reason,
             )
         available_query_rows = [row for row in query_rows if row.get("retrieval_status") != "failed"]
@@ -417,7 +473,7 @@ def evaluate_retrieval_and_conditions(
                 aggregation="available_query_macro",
                 unit=unit,
                 eligible_n=sum(row.get(field) is not None for row in available_query_rows),
-                total_n=len(FIVE_CLASSES),
+                total_n=len(RETRIEVAL_CLASSES),
                 null_reason="no_available_queries",
             )
         metrics[f"B.strong_relevant_chunk_count_at_{k}"] = metric_record(
@@ -425,10 +481,10 @@ def evaluate_retrieval_and_conditions(
             finite_mean(row.get("strong_relevant_chunk_count") for row in complete_rows)
             if official_content_ready
             else None,
-            aggregation="five_query_macro",
+            aggregation="retrieval_query_macro",
             unit="chunks_per_query",
             eligible_n=len(complete_rows),
-            total_n=len(FIVE_CLASSES),
+            total_n=len(RETRIEVAL_CLASSES),
             null_reason=(
                 None
                 if official_content_ready
@@ -445,27 +501,37 @@ def evaluate_retrieval_and_conditions(
         )
         # Every main query is an attempted C evaluation. Generation failures score zero;
         # malformed option sets retain their explicit missing-option penalties.
-        c_rows = condition_rows_by_k[k]
-        metrics[f"C.exact_accuracy_at_{k}"] = metric_record(
-            f"C.exact_accuracy_at_{k}", finite_mean(row.get("exact_accuracy") for row in c_rows), aggregation="attempted_diagnosis_macro", eligible_n=len(c_rows), total_n=len(FIVE_CLASSES), null_reason="no_attempted_generated_criteria"
+        # Primary view: all seven classes. Extra views: model-generated criteria only (excludes
+        # reference-copied criteria such as the Normal(N) type-level default, which trivially match
+        # the reference) and the original five classes (comparable with earlier runs).
+        views = (
+            ("", lambda row: True, len(EVAL_CLASSES)),
+            ("_model_generated", lambda row: not row.get("reference_copied"),
+             sum(1 for row in condition_rows_by_k[k] if not row.get("reference_copied"))),
+            ("_five_class", lambda row: row["diagnosis"] in FIVE_CLASSES, len(FIVE_CLASSES)),
         )
-        metrics[f"C.informative_f1_at_{k}"] = metric_record(
-            f"C.informative_f1_at_{k}", finite_mean(row.get("informative_f1") for row in c_rows), aggregation="attempted_diagnosis_macro", eligible_n=len(c_rows), total_n=len(FIVE_CLASSES), null_reason="no_attempted_generated_criteria"
-        )
-        for field, name, aggregation in (
-            ("must_recall", "must_recall", "attempted_diagnosis_macro"),
-            ("polarity_conflict_rate", "polarity_conflict_rate", "generated_diagnosis_macro"),
-            ("not_mentioned_rate", "not_mentioned_rate", "generated_diagnosis_macro"),
-        ):
-            usable = [row.get(field) for row in c_rows if row.get(field) is not None]
-            metrics[f"C.{name}_at_{k}"] = metric_record(
-                f"C.{name}_at_{k}",
-                finite_mean(usable),
-                aggregation=aggregation,
-                eligible_n=len(usable),
-                total_n=len(FIVE_CLASSES),
-                null_reason="no_eligible_generated_criteria",
+        for suffix, keep, total in views:
+            c_rows = [row for row in condition_rows_by_k[k] if keep(row)]
+            metrics[f"C.exact_accuracy{suffix}_at_{k}"] = metric_record(
+                f"C.exact_accuracy{suffix}_at_{k}", finite_mean(row.get("exact_accuracy") for row in c_rows), aggregation="attempted_diagnosis_macro", eligible_n=len(c_rows), total_n=total, null_reason="no_attempted_generated_criteria"
             )
+            metrics[f"C.informative_f1{suffix}_at_{k}"] = metric_record(
+                f"C.informative_f1{suffix}_at_{k}", finite_mean(row.get("informative_f1") for row in c_rows), aggregation="attempted_diagnosis_macro", eligible_n=len(c_rows), total_n=total, null_reason="no_attempted_generated_criteria"
+            )
+            for field, name, aggregation in (
+                ("must_recall", "must_recall", "attempted_diagnosis_macro"),
+                ("polarity_conflict_rate", "polarity_conflict_rate", "generated_diagnosis_macro"),
+                ("not_mentioned_rate", "not_mentioned_rate", "generated_diagnosis_macro"),
+            ):
+                usable = [row.get(field) for row in c_rows if row.get(field) is not None]
+                metrics[f"C.{name}{suffix}_at_{k}"] = metric_record(
+                    f"C.{name}{suffix}_at_{k}",
+                    finite_mean(usable),
+                    aggregation=aggregation,
+                    eligible_n=len(usable),
+                    total_n=total,
+                    null_reason="no_eligible_generated_criteria",
+                )
 
     condition_rows = [row for k in sorted(condition_rows_by_k) for row in condition_rows_by_k[k]]
     retrieval_status_counts = dict(Counter(row["retrieval_status"] for row in per_query))
@@ -473,7 +539,14 @@ def evaluate_retrieval_and_conditions(
     return {
         "summary": {
             "experiment_id": "Exp-4",
-            "cohort": {"expected_query_k_pairs": 15, "observed_query_k_pairs": len(per_query), "unique_main_queries": 5},
+            "cohort": {
+                "expected_query_k_pairs": len(EVAL_CLASSES) * len(run_roots),
+                "observed_query_k_pairs": len(per_query),
+                "unique_main_queries": len(EVAL_CLASSES),
+                "evaluated_classes": list(EVAL_CLASSES),
+                "retrieval_classes": list(RETRIEVAL_CLASSES),
+                "no_retrieval_classes": list(NO_RETRIEVAL_CLASSES),
+            },
             "metrics": metrics,
             "status_counts": retrieval_status_counts,
             "retrieval_status_counts": retrieval_status_counts,
@@ -496,7 +569,8 @@ def evaluate_retrieval_and_conditions(
             "preferred_section_is_not_relevance_grade": True,
             "representative_case_ids": representative_case_ids,
             "content_metric_release_gate": {
-                "requires_all_five_queries_judged": True,
+                "requires_all_retrieval_queries_judged": True,
+                "retrieval_classes": list(RETRIEVAL_CLASSES),
                 "requires_human_verified": True,
                 "requires_exp4_k3_k5_k7_union_verified": True,
             },

@@ -56,7 +56,7 @@ def test_exp4_retrieval_is_evaluated_independently_from_generation() -> None:
         run_roots={k: RUN / f"ABpipeline_chunk{k}" for k in (3, 5, 7)},
         mapping_table_path=ANALYSIS / "Histologic_Type_mappingTable.json",
         criteria_reference_path=ANALYSIS / "[typeLevel]visualAttrs_v1.2.1_2603241656.json",
-        judgments_path=ANALYSIS / "retrieval_judgments.json",
+        judgments_path=ANALYSIS / "retrieval_judgments_v3.json",
     )
     rows = {(row["diagnosis"], row["k"]): row for row in result["per_query"]}
     for diagnosis in ("DCIS", "IC"):
@@ -78,9 +78,10 @@ def test_exp4_retrieval_is_evaluated_independently_from_generation() -> None:
 
 
 def test_retrieval_judgments_use_stable_hash_keys_and_are_not_human_verified() -> None:
-    document = json.loads((ANALYSIS / "retrieval_judgments.json").read_text(encoding="utf-8"))
+    document = json.loads((ANALYSIS / "retrieval_judgments_v3.json").read_text(encoding="utf-8"))
     assert document["human_verified"] is False
-    assert len(document["judgments"]) == 75
+    assert document["query_keys"] == 6
+    assert len(document["judgments"]) == 6 * document["pool_scope"]["unique_reference_texts"]
     assert all(item.get("query_key") and item.get("document_sha256") and item.get("content_only_sha256") for item in document["judgments"])
 
 
