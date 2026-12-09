@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from components.person_c import interest_pattern
+from components.person_d import visual_attribute_extraction
 from contracts.metadata import iter_rois
 from contracts.paths import RUN_ROOT
 from contracts.runtime import validate_artifact, validate_case_list_input
@@ -280,6 +281,206 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     "example-case",
                     allow_direct_artifact=False,
                 )
+
+    def test_visual_attribute_loader_accepts_only_matching_valid_j(self) -> None:
+        source = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        raw_case = source["case_list"][0]
+        materialized = run_pipeline._materialize_case(
+            source,
+            raw_case,
+            ROOT,
+            executor="local",
+        )
+        c_settings = run_pipeline._load_interest_pattern_settings(
+            run_pipeline.PROFILES["example"]["interest_pattern"]
+        )
+        d_config = run_pipeline.PROFILES["example"][
+            "visual_attribute_extraction"
+        ]
+        d_settings = run_pipeline._load_visual_attribute_settings(d_config)
+        e_artifact = interest_pattern.run(materialized, c_settings)
+        d_document = json.loads(d_config.read_text(encoding="utf-8"))
+        j_artifact = visual_attribute_extraction.build_example_artifact(
+            e_artifact,
+            d_document,
+        )
+        WORK.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            temp_path = Path(temp_dir)
+            artifact_path = temp_path / "source/J_attributes.json"
+            artifact_path.parent.mkdir()
+            artifact_path.write_text(
+                json.dumps(j_artifact, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            validated, reason = run_pipeline._validated_visual_attribute_artifact(
+                artifact_path,
+                materialized,
+                raw_case,
+                ROOT,
+                c_settings,
+                d_settings,
+            )
+            self.assertEqual("validated", reason)
+            self.assertIsNotNone(validated)
+            assert validated is not None
+
+            current_e = temp_path / "current/E_rois.json"
+            current_e.parent.mkdir()
+            current_e.write_text(
+                json.dumps(e_artifact, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            output = temp_path / "destination/J_attributes.json"
+            validated["source_artifact_path"] = artifact_path
+            log = io.StringIO()
+            with redirect_stdout(io.StringIO()):
+                record = run_pipeline.load_visual_attribute_artifact(
+                    validated,
+                    current_e,
+                    output,
+                    d_config,
+                    log=log,
+                )
+            self.assertEqual(
+                "loaded_existing_artifact", record["execution_status"]
+            )
+            self.assertEqual(artifact_path.read_bytes(), output.read_bytes())
+            self.assertIn("loaded validated J.VisualAttributes", log.getvalue())
+
+            changed_input = deepcopy(materialized)
+            changed_input["case_list"][0]["report_raw_content"] += " changed"
+            rejected, reason = run_pipeline._validated_visual_attribute_artifact(
+                artifact_path,
+                changed_input,
+                raw_case,
+                ROOT,
+                c_settings,
+                d_settings,
+            )
+            self.assertIsNone(rejected)
+            self.assertEqual("materialized CaseList input differs", reason)
+
+            changed_d = {
+                **d_settings,
+                "component_version": "person-d/changed:9.9.9",
+            }
+            rejected, reason = run_pipeline._validated_visual_attribute_artifact(
+                artifact_path,
+                materialized,
+                raw_case,
+                ROOT,
+                c_settings,
+                changed_d,
+            )
+            self.assertIsNone(rejected)
+            self.assertEqual("Person D component_version differs", reason)
+
+            different_e = deepcopy(e_artifact)
+            different_e["payload"]["case_list"][0]["memo"] = "changed"
+            current_e.write_text(json.dumps(different_e), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "current E.ROIs differs"):
+                run_pipeline.load_visual_attribute_artifact(
+                    validated,
+                    current_e,
+                    output,
+                    d_config,
+                    log=io.StringIO(),
+                )
+
+            artifact_path.write_text("{}\n", encoding="utf-8")
+            rejected, reason = run_pipeline._validated_visual_attribute_artifact(
+                artifact_path,
+                materialized,
+                raw_case,
+                ROOT,
+                c_settings,
+                d_settings,
+            )
+            self.assertIsNone(rejected)
+            self.assertIn("unreadable or invalid", reason)
+
+    def test_visual_attribute_loader_supports_all_result_layouts(self) -> None:
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            temp_path = Path(temp_dir)
+            layouts = (
+                temp_path / "pipeline-root/cases/example-case",
+                temp_path / "person-d-root/example-case",
+                temp_path / "single-case-root",
+            )
+            for case_directory in layouts:
+                case_directory.mkdir(parents=True)
+                (case_directory / "J_attributes.json").touch()
+
+            for index, root in enumerate(
+                (
+                    temp_path / "pipeline-root",
+                    temp_path / "person-d-root",
+                    temp_path / "single-case-root",
+                )
+            ):
+                self.assertEqual(
+                    layouts[index] / "J_attributes.json",
+                    run_pipeline._resolve_loaded_visual_attribute_path(
+                        root,
+                        "example-case",
+                        allow_direct_artifact=index == 2,
+                    ),
+                )
+
+            with self.assertRaisesRegex(ValueError, "No Person D J_attributes.json"):
+                run_pipeline._resolve_loaded_visual_attribute_path(
+                    temp_path / "single-case-root",
+                    "example-case",
+                    allow_direct_artifact=False,
+                )
+
+            ambiguous_root = temp_path / "ambiguous-root"
+            for case_directory in (
+                ambiguous_root / "cases/example-case",
+                ambiguous_root / "example-case",
+            ):
+                case_directory.mkdir(parents=True)
+                (case_directory / "J_attributes.json").touch()
+            with self.assertRaisesRegex(ValueError, "Ambiguous Person D result"):
+                run_pipeline._resolve_loaded_visual_attribute_path(
+                    ambiguous_root,
+                    "example-case",
+                    allow_direct_artifact=False,
+                )
+
+    def test_visual_attribute_preflight_fails_before_any_component_runs(self) -> None:
+        source = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        WORK.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=WORK) as temp_dir:
+            temp_path = Path(temp_dir)
+            case_list = temp_path / "cases.json"
+            case_list.write_text(json.dumps(source), encoding="utf-8")
+            prior = temp_path / "prior-person-d"
+            prior.mkdir()
+            (prior / "J_attributes.json").write_text("{}\n", encoding="utf-8")
+            argv = [
+                "run_pipeline.py",
+                "--profile",
+                "example",
+                "--case-list",
+                str(case_list),
+                "--data-prefix-path",
+                str(temp_path),
+                "--artifacts",
+                str(temp_path / "artifacts"),
+                "--load-visual-attribute-path",
+                str(prior),
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(run_pipeline, "run_component") as run_component,
+                self.assertRaisesRegex(ValueError, "cannot load Person D artifact"),
+            ):
+                run_pipeline.main()
+            run_component.assert_not_called()
 
     def test_interest_pattern_loader_rejects_newer_wsi(self) -> None:
         source = json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -1075,6 +1276,15 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     "--person-e-attention-implementation",
                     result.stdout,
                 )
+                if script_name in {
+                    "run_pipeline.py",
+                    "run_pipeline_SIF.py",
+                    "run_CDEpipeline.py",
+                }:
+                    self.assertIn(
+                        "--load-visual-attribute-path",
+                        result.stdout,
+                    )
 
         e_result = subprocess.run(
             [
@@ -1373,6 +1583,11 @@ class ContractExamplePipelineTest(unittest.TestCase):
             prior_results = run_dir / "prior-person-c"
             prior_results.mkdir()
             (prior_results / "E_rois.json").write_bytes(e_path.read_bytes())
+            prior_person_d = run_dir / "prior-person-d"
+            prior_person_d.mkdir()
+            (prior_person_d / "J_attributes.json").write_bytes(
+                (artifacts / "cases/example-case/J_attributes.json").read_bytes()
+            )
             subprocess.run(
                 pipeline_command,
                 cwd=ROOT,
@@ -1440,12 +1655,15 @@ class ContractExamplePipelineTest(unittest.TestCase):
             )
             self.assertEqual("executed", interest_record["execution_status"])
             self.assertIsNone(manifest["load_interest_pattern_path"])
+            self.assertIsNone(manifest["load_visual_attribute_path"])
 
             subprocess.run(
                 [
                     *pipeline_command,
                     "--load-interest-pattern-path",
                     str(prior_results),
+                    "--load-visual-attribute-path",
+                    str(prior_person_d),
                 ],
                 cwd=ROOT,
                 env=environment,
@@ -1466,6 +1684,10 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 loaded_manifest["load_interest_pattern_path"],
             )
             self.assertEqual(
+                str(prior_person_d),
+                loaded_manifest["load_visual_attribute_path"],
+            )
+            self.assertEqual(
                 "loaded_existing_artifact",
                 loaded_interest_record["execution_status"],
             )
@@ -1474,8 +1696,22 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 str(prior_results / "E_rois.json"),
                 loaded_interest_record["source_artifact_path"],
             )
+            loaded_visual_record = next(
+                item
+                for item in loaded_manifest["executions"]
+                if item["stage"] == "visual_attribute_extraction"
+            )
+            self.assertEqual(
+                "loaded_existing_artifact",
+                loaded_visual_record["execution_status"],
+            )
+            self.assertIn("artifact_sha256", loaded_visual_record)
+            self.assertEqual(
+                str(prior_person_d / "J_attributes.json"),
+                loaded_visual_record["source_artifact_path"],
+            )
 
-    def test_reduced_runners_load_only_explicit_interest_pattern_output(self) -> None:
+    def test_reduced_runners_load_explicit_reusable_outputs(self) -> None:
         source = json.loads(FIXTURE.read_text(encoding="utf-8"))
         WORK.mkdir(parents=True, exist_ok=True)
         environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -1528,6 +1764,13 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 (prior_case / "E_rois.json").write_bytes(
                     (artifacts / "cases/example-case/E_rois.json").read_bytes()
                 )
+                if script_name == "run_CDEpipeline.py":
+                    (prior_case / "J_attributes.json").write_bytes(
+                        (
+                            artifacts
+                            / "cases/example-case/J_attributes.json"
+                        ).read_bytes()
+                    )
                 subprocess.run(
                     command,
                     cwd=ROOT,
@@ -1547,13 +1790,22 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 )
                 self.assertEqual("executed", interest_record["execution_status"])
                 self.assertIsNone(manifest["load_interest_pattern_path"])
+                self.assertIsNone(manifest.get("load_visual_attribute_path"))
 
+                load_command = [
+                    *command,
+                    "--load-interest-pattern-path",
+                    str(prior_results),
+                ]
+                if script_name == "run_CDEpipeline.py":
+                    load_command.extend(
+                        [
+                            "--load-visual-attribute-path",
+                            str(prior_results),
+                        ]
+                    )
                 subprocess.run(
-                    [
-                        *command,
-                        "--load-interest-pattern-path",
-                        str(prior_results),
-                    ],
+                    load_command,
                     cwd=ROOT,
                     env=environment,
                     check=True,
@@ -1572,6 +1824,20 @@ class ContractExamplePipelineTest(unittest.TestCase):
                     "loaded_existing_artifact",
                     loaded_interest_record["execution_status"],
                 )
+                if script_name == "run_CDEpipeline.py":
+                    loaded_visual_record = next(
+                        item
+                        for item in loaded_manifest["component_executions"]
+                        if item["stage"] == "visual_attribute_extraction"
+                    )
+                    self.assertEqual(
+                        "loaded_existing_artifact",
+                        loaded_visual_record["execution_status"],
+                    )
+                    self.assertEqual(
+                        str(prior_results),
+                        loaded_manifest["load_visual_attribute_path"],
+                    )
 
 
 if __name__ == "__main__":

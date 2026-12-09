@@ -128,6 +128,37 @@ materialized CaseList 完全相同、Person C 版本及 ROI 模型參數相同�
 此檢查使用 WSI 路徑與修改時間，不會為大型 WSI 額外計算完整 SHA-256；若檔案內容被替換但刻意保留舊的
 修改時間，runner 無法只靠現有 E provenance 偵測。
 
+Person D Visual Attribute Extraction 也不會自動重用本次輸出目錄中既有的
+`J_attributes.json`。若要明確跳過耗時的 extraction，可將先前完整 pipeline 或 CDE pipeline 的
+結果目錄傳給 `--load-visual-attribute-path`：
+
+```bash
+python pipeline/run_pipeline.py \
+  --data-prefix-path /media/yasaisen/NAS8/for_research/datasets \
+  --load-interest-pattern-path ../run/output/previous-pipeline \
+  --load-visual-attribute-path ../run/output/previous-pipeline
+```
+
+兩個 load 選項可以一起使用，也可以只指定其中一個。只載入 J 時，Person C 仍會照常產生 E；只載入 E
+時，Person D extraction 仍會照常執行。J 載入目錄接受：
+
+```text
+<path>/cases/<case_id>/J_attributes.json
+<path>/<case_id>/J_attributes.json
+<path>/J_attributes.json                 # 本次只執行一個 case 時
+```
+
+`--load-visual-attribute-path` 適用於 `run_pipeline.py` 與 `run_CDEpipeline.py`。Runner 會在任何
+component stage 啟動前，先檢查所有選定 case 都只有一個 J、通過 `J.VisualAttributes` schema、
+case 與目前 materialized CaseList 相同、內嵌的 E 仍是未經下游修改的 Person C 輸出，且 Person C/D
+版本、ROI 設定、模型、prompt、decision policy 與 vocabulary 均和目前 profile 完全一致。原始 H&E
+WSI 若比 J 新，也會拒絕載入。任何缺檔、布局衝突或驗證失敗都會直接中止，不會回退成重跑 Person D。
+
+通過 preflight 的 J 會以原始 bytes 複製到本次 artifacts 目錄；執行到 J stage 時還會確認目前實際 E
+與 J 記錄的 E input 完全一致。`run_manifest.json` 會記錄 `load_visual_attribute_path`，並把該 stage
+標為 `execution_status: "loaded_existing_artifact"`，同時保存來源、目的路徑、SHA-256 與 producer。
+Person D matching 與後續 CLEE 不會跳過，仍使用本次 G 和載入的 J 產生 H、I。
+
 只執行指定案例時，可重複使用 `--case-id`：
 
 ```bash

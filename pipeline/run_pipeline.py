@@ -676,6 +676,52 @@ def _load_interest_pattern_settings(config: Path) -> dict[str, Any]:
     return validate_settings(document)
 
 
+def _load_visual_attribute_settings(config: Path) -> dict[str, Any]:
+    """Load Person D settings and build the exact expected J provenance."""
+
+    document = json.loads(config.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise ValueError("Person D config must be a JSON object")
+    producer = document.get("component_version")
+    if not isinstance(producer, str) or not producer:
+        raise ValueError("Person D config requires component_version")
+    mode = document.get("mode")
+    if mode == "example":
+        extraction_reference = {
+            "backend": "example_stub",
+            "implemented": False,
+        }
+    elif mode == "native":
+        from components.person_d.visual_attribute_extraction import (
+            extraction_provenance,
+            load_prompt_document,
+            validate_extraction_config,
+        )
+
+        device = document.get("device")
+        if not isinstance(device, str) or not device:
+            raise ValueError("Person D native config requires a device")
+        extraction = document.get("extraction")
+        if not isinstance(extraction, Mapping):
+            raise ValueError("Person D native config requires an extraction object")
+        validated_extraction = validate_extraction_config(extraction)
+        extraction_reference = extraction_provenance(
+            validated_extraction,
+            device,
+        )
+        _, prompt_document = load_prompt_document(validated_extraction)
+        extraction_reference["vocabulary"] = deepcopy(
+            prompt_document["attributes"]
+        )
+    else:
+        raise ValueError("Person D config mode must be 'native' or 'example'")
+    return {
+        "mode": mode,
+        "component_version": producer,
+        "extraction_reference": extraction_reference,
+    }
+
+
 def _expected_interest_pattern_provenance(
     settings: Mapping[str, Any],
 ) -> dict[str, Any] | None:
@@ -898,6 +944,368 @@ def load_interest_pattern_artifact(
     return {
         "stage": "interest_pattern",
         "module": COMPONENTS["interest_pattern"]["module"],
+        "config": config.relative_to(ROOT).as_posix(),
+        "image": None,
+        "elapsed_seconds": elapsed,
+        "execution_status": "loaded_existing_artifact",
+        "source_artifact_path": str(source),
+        "artifact_path": sibling_logical_path(destination),
+        "artifact_sha256": validated["sha256"],
+        "producer": validated["artifact"]["producer"],
+    }
+
+
+def _resolve_loaded_visual_attribute_path(
+    load_root: Path,
+    directory_name: str,
+    *,
+    allow_direct_artifact: bool,
+) -> Path:
+    """Resolve one case's J.VisualAttributes from supported pipeline layouts."""
+
+    candidates = [
+        load_root / "cases" / directory_name / "J_attributes.json",
+        load_root / directory_name / "J_attributes.json",
+    ]
+    if allow_direct_artifact:
+        candidates.append(load_root / "J_attributes.json")
+
+    matches = [candidate for candidate in candidates if candidate.is_file()]
+    if not matches:
+        expected = ", ".join(str(candidate) for candidate in candidates)
+        raise ValueError(
+            f"No Person D J_attributes.json found for case directory "
+            f"{directory_name!r}; checked: {expected}"
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            "Ambiguous Person D result layout; more than one J_attributes.json "
+            f"matches case directory {directory_name!r}: "
+            + ", ".join(str(match) for match in matches)
+        )
+    return matches[0].resolve()
+
+
+def _embedded_interest_pattern_artifact(
+    artifact: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Reconstruct the exact E.ROIs input represented by a pristine J."""
+
+    references = artifact["payload"]["reference_versions"]
+    roi_source = references["roi_source"]
+    payload = deepcopy(artifact["payload"])
+    source_references = deepcopy(roi_source["reference_versions"])
+    if source_references:
+        payload["reference_versions"] = source_references
+    else:
+        payload.pop("reference_versions", None)
+    for stain in iter_stains(payload):
+        for roi in stain["roi_list"]:
+            roi["visualAttrs"] = None
+            roi["visualAttrs_info"] = None
+    return {
+        "contract": "E.ROIs",
+        "schema_version": "2.0",
+        "artifact_id": roi_source["artifact_id"],
+        "case_id": artifact["case_id"],
+        "producer": roi_source["producer"],
+        "payload": payload,
+    }
+
+
+def _visual_attribute_values_match_vocabulary(
+    values: object,
+    vocabulary: Mapping[str, Any],
+) -> bool:
+    if not isinstance(values, Mapping) or set(values) != set(vocabulary):
+        return False
+    for category, attributes in vocabulary.items():
+        observed_attributes = values.get(category)
+        if (
+            not isinstance(attributes, Mapping)
+            or not isinstance(observed_attributes, Mapping)
+            or set(observed_attributes) != set(attributes)
+        ):
+            return False
+        for attribute, options in attributes.items():
+            observed = observed_attributes.get(attribute)
+            if (
+                not isinstance(observed, list)
+                or not observed
+                or any(value not in options for value in observed)
+            ):
+                return False
+    return True
+
+
+def _validated_visual_attribute_artifact(
+    artifact_path: Path,
+    materialized_source: Mapping[str, Any],
+    raw_case: Mapping[str, Any],
+    data_prefix_path: Path,
+    interest_pattern_settings: Mapping[str, Any],
+    visual_attribute_settings: Mapping[str, Any],
+) -> tuple[dict[str, Any] | None, str]:
+    """Validate a prior pristine J against the complete current pipeline input."""
+
+    if not artifact_path.is_file():
+        return None, "J.VisualAttributes does not exist"
+
+    try:
+        before = artifact_path.stat()
+        artifact_bytes = artifact_path.read_bytes()
+        after = artifact_path.stat()
+        if (
+            before.st_ino != after.st_ino
+            or before.st_size != after.st_size
+            or before.st_mtime_ns != after.st_mtime_ns
+        ):
+            return None, "J.VisualAttributes changed while it was being checked"
+        artifact = json.loads(artifact_bytes)
+        validate_artifact(artifact, "J.VisualAttributes")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        return None, f"J.VisualAttributes is unreadable or invalid: {exc}"
+
+    case_id = materialized_source["case_list"][0]["case_id"]
+    mode = visual_attribute_settings["mode"]
+    expected_artifact_id = (
+        f"J-{case_id}" if mode == "native" else f"J-example-{case_id}"
+    )
+    if artifact["case_id"] != case_id:
+        return None, f"case_id differs ({artifact['case_id']!r} != {case_id!r})"
+    if artifact["artifact_id"] != expected_artifact_id:
+        return None, "artifact_id is not the current Person D value"
+    if artifact["producer"] != visual_attribute_settings["component_version"]:
+        return None, "Person D component_version differs"
+    if artifact["payload"].get("data_mode") != "inference":
+        return None, "data_mode is not inference"
+
+    expected_c_references = _expected_interest_pattern_provenance(
+        interest_pattern_settings
+    )
+    source_references = expected_c_references or {}
+    expected_extraction = deepcopy(
+        visual_attribute_settings["extraction_reference"]
+    )
+    roi_count = sum(
+        len(stain["roi_list"]) for stain in iter_stains(artifact["payload"])
+    )
+    expected_extraction["models_loaded"] = mode == "native" and roi_count > 0
+    expected_references = {
+        **deepcopy(source_references),
+        "roi_source": {
+            "artifact_id": f"E-{case_id}",
+            "producer": interest_pattern_settings["component_version"],
+            "reference_versions": deepcopy(source_references),
+        },
+        "visual_attribute_extraction": expected_extraction,
+    }
+    if artifact["payload"].get("reference_versions") != expected_references:
+        return None, "Person C or Person D extraction provenance differs"
+
+    if mode == "native":
+        vocabulary = expected_extraction["vocabulary"]
+        for stain in iter_stains(artifact["payload"]):
+            for roi in stain["roi_list"]:
+                info = roi["visualAttrs_info"]
+                if (
+                    info.get("status") != "extracted"
+                    or info.get("backend") != expected_extraction["backend"]
+                    or info.get("producer")
+                    != visual_attribute_settings["component_version"]
+                    or info.get("implemented") is not True
+                    or "models" not in info
+                    or "inference" not in info
+                ):
+                    return None, (
+                        f"ROI {roi['roi_id']} is not a complete current "
+                        "Person D extraction"
+                    )
+                if not _visual_attribute_values_match_vocabulary(
+                    roi["visualAttrs"], vocabulary
+                ):
+                    return None, (
+                        f"ROI {roi['roi_id']} visualAttrs differ from the "
+                        "current extraction vocabulary"
+                    )
+    else:
+        for stain in iter_stains(artifact["payload"]):
+            for roi in stain["roi_list"]:
+                expected_info = {
+                    "status": "skipped",
+                    "backend": "example_stub",
+                    "producer": visual_attribute_settings["component_version"],
+                    "reason": "example_stub_no_evaluation",
+                    "implemented": False,
+                }
+                if roi["visualAttrs"] != {} or roi["visualAttrs_info"] != expected_info:
+                    return None, f"ROI {roi['roi_id']} is not a pristine example J"
+
+    try:
+        embedded_e = _embedded_interest_pattern_artifact(artifact)
+        validate_artifact(embedded_e, "E.ROIs")
+    except (KeyError, TypeError, ValueError) as exc:
+        return None, f"embedded E.ROIs is invalid: {exc}"
+    if embedded_e["artifact_id"] != f"E-{case_id}":
+        return None, "embedded E artifact_id is not the Person C value"
+    if embedded_e["producer"] != interest_pattern_settings["component_version"]:
+        return None, "embedded Person C component_version differs"
+    if _reconstruct_interest_pattern_input(embedded_e) != materialized_source:
+        return None, "materialized CaseList input differs"
+    pristine, reason = _interest_pattern_output_is_pristine(embedded_e)
+    if not pristine:
+        return None, f"embedded E.ROIs is not pristine: {reason}"
+
+    if interest_pattern_settings["mode"] == "region_proposal":
+        figures = interest_pattern_settings["figures"]
+        if any(figures[stage] for stage in ("tissue", "epithelium", "boxes")):
+            return None, "Person C figure output is enabled"
+        for block in raw_case["tissue_blocks"]:
+            for stain in block["stains"]:
+                if str(stain["stain_type"]).upper() != "HE":
+                    continue
+                try:
+                    source_wsi = _resolve_source_wsi(
+                        stain["filepath"], data_prefix_path
+                    )
+                    wsi_mtime_ns = source_wsi.stat().st_mtime_ns
+                except (OSError, ValueError) as exc:
+                    return None, f"source WSI cannot be verified: {exc}"
+                if wsi_mtime_ns > after.st_mtime_ns:
+                    return None, f"source WSI is newer: {source_wsi}"
+
+    return {
+        "artifact": artifact,
+        "embedded_e": embedded_e,
+        "artifact_bytes": artifact_bytes,
+        "sha256": sha256(artifact_bytes).hexdigest(),
+    }, "validated"
+
+
+def preflight_visual_attribute_artifacts(
+    load_root: Path,
+    source: Mapping[str, Any],
+    requested_case_ids: set[str],
+    *,
+    selected_case_count: int,
+    loaded_interest_pattern_root: Path | None,
+    data_prefix_path: Path,
+    executor: str,
+    interest_pattern_settings: Mapping[str, Any],
+    visual_attribute_settings: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Fail fast unless every selected case has one fully compatible J."""
+
+    validated_by_case: dict[str, dict[str, Any]] = {}
+    used_directories: set[str] = set()
+    for raw_case in source["case_list"]:
+        case_id = raw_case["case_id"]
+        if requested_case_ids and case_id not in requested_case_ids:
+            continue
+        directory_name = _case_directory_name(case_id)
+        if directory_name in used_directories:
+            raise ValueError(
+                f"Case directory collision after normalization: {case_id!r}"
+            )
+        used_directories.add(directory_name)
+        source_j = _resolve_loaded_visual_attribute_path(
+            load_root,
+            directory_name,
+            allow_direct_artifact=selected_case_count == 1,
+        )
+        materialized_source = _materialize_case(
+            dict(source),
+            raw_case,
+            data_prefix_path,
+            executor=executor,
+        )
+        validated, reason = _validated_visual_attribute_artifact(
+            source_j,
+            materialized_source,
+            raw_case,
+            data_prefix_path,
+            interest_pattern_settings,
+            visual_attribute_settings,
+        )
+        if validated is None:
+            raise ValueError(
+                f"case {case_id}: cannot load Person D artifact at "
+                f"{source_j}: {reason}"
+            )
+        if loaded_interest_pattern_root is not None:
+            source_e = _resolve_loaded_interest_pattern_path(
+                loaded_interest_pattern_root,
+                directory_name,
+                allow_direct_artifact=selected_case_count == 1,
+            )
+            validated_e, e_reason = _validated_interest_pattern_artifact(
+                source_e,
+                materialized_source,
+                raw_case,
+                data_prefix_path,
+                interest_pattern_settings,
+            )
+            if validated_e is None:
+                raise ValueError(
+                    f"case {case_id}: cannot load Person C artifact at "
+                    f"{source_e}: {e_reason}"
+                )
+            if validated_e["artifact"] != validated["embedded_e"]:
+                raise ValueError(
+                    f"case {case_id}: Person D artifact {source_j} was not "
+                    f"produced from Person C artifact {source_e}"
+                )
+        validated["source_artifact_path"] = source_j
+        validated_by_case[case_id] = validated
+    return validated_by_case
+
+
+def load_visual_attribute_artifact(
+    validated: Mapping[str, Any],
+    current_e_path: Path,
+    output: Path,
+    config: Path,
+    *,
+    log: TextIO,
+) -> dict[str, Any]:
+    """Materialize a preflighted J after checking its exact current E input."""
+
+    started = time.monotonic()
+    source = Path(validated["source_artifact_path"])
+    case_id = validated["artifact"]["case_id"]
+    try:
+        current_e = json.loads(current_e_path.read_text(encoding="utf-8"))
+        validate_artifact(current_e, "E.ROIs")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(
+            f"case {case_id}: current E.ROIs cannot be checked before loading "
+            f"Person D artifact: {exc}"
+        ) from exc
+    if current_e != validated["embedded_e"]:
+        raise ValueError(
+            f"case {case_id}: current E.ROIs differs from the E input embedded "
+            f"in Person D artifact {source}"
+        )
+
+    destination = resolve_run_path(output)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(validated["artifact_bytes"])
+    elapsed = round(time.monotonic() - started, 3)
+    message = (
+        f"case {case_id}: loaded validated J.VisualAttributes from {source} "
+        f"into {destination}"
+    )
+    print(
+        f"\n=== {COMPONENTS['visual_attribute_extraction']['module']} "
+        "(loaded) ===",
+        flush=True,
+    )
+    print(message, flush=True)
+    log.write(message + "\n")
+    log.flush()
+    return {
+        "stage": "visual_attribute_extraction",
+        "module": COMPONENTS["visual_attribute_extraction"]["module"],
         "config": config.relative_to(ROOT).as_posix(),
         "image": None,
         "elapsed_seconds": elapsed,
@@ -1457,6 +1865,14 @@ def main(*, default_executor: str | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--load-visual-attribute-path",
+        type=Path,
+        help=(
+            "load validated Person D J_attributes.json files from a prior "
+            "pipeline result directory instead of running extraction"
+        ),
+    )
+    parser.add_argument(
         "--max_roi_dxitem_inputs_per_forward",
         "--max-roi-dxitem-inputs-per-forward",
         dest="max_roi_dxitem_inputs_per_forward",
@@ -1499,6 +1915,16 @@ def main(*, default_executor: str | None = None) -> None:
                 "--load-interest-pattern-path must be an existing directory: "
                 f"{load_interest_pattern_root}"
             )
+    load_visual_attribute_root = None
+    if args.load_visual_attribute_path is not None:
+        load_visual_attribute_root = (
+            args.load_visual_attribute_path.expanduser().resolve()
+        )
+        if not load_visual_attribute_root.is_dir():
+            raise ValueError(
+                "--load-visual-attribute-path must be an existing directory: "
+                f"{load_visual_attribute_root}"
+            )
 
     executor = args.executor or default_executor or (
         "docker" if args.profile == "production" else "local"
@@ -1536,6 +1962,11 @@ def main(*, default_executor: str | None = None) -> None:
     configs = _load_profile_configs(args.profile)
     interest_pattern_settings = _load_interest_pattern_settings(
         configs["interest_pattern"]
+    )
+    visual_attribute_settings = (
+        _load_visual_attribute_settings(configs["visual_attribute_extraction"])
+        if load_visual_attribute_root is not None
+        else None
     )
     case_list_path = resolve_run_path(args.case_list)
     data_prefix_path = _resolve_data_prefix_path(args.data_prefix_path)
@@ -1587,6 +2018,20 @@ def main(*, default_executor: str | None = None) -> None:
         not requested or case["case_id"] in requested
         for case in source["case_list"]
     )
+    preflighted_visual_attributes: dict[str, dict[str, Any]] = {}
+    if load_visual_attribute_root is not None:
+        assert visual_attribute_settings is not None
+        preflighted_visual_attributes = preflight_visual_attribute_artifacts(
+            load_visual_attribute_root,
+            source,
+            requested,
+            selected_case_count=selected_case_count,
+            loaded_interest_pattern_root=load_interest_pattern_root,
+            data_prefix_path=data_prefix_path,
+            executor=executor,
+            interest_pattern_settings=interest_pattern_settings,
+            visual_attribute_settings=visual_attribute_settings,
+        )
     if args.pass_to_hpc_clee:
         for raw_case in source["case_list"]:
             if requested and raw_case["case_id"] not in requested:
@@ -1629,6 +2074,11 @@ def main(*, default_executor: str | None = None) -> None:
                     "load_interest_pattern_path": (
                         str(load_interest_pattern_root)
                         if load_interest_pattern_root is not None
+                        else None
+                    ),
+                    "load_visual_attribute_path": (
+                        str(load_visual_attribute_root)
+                        if load_visual_attribute_root is not None
                         else None
                     ),
                 },
@@ -1724,6 +2174,17 @@ def main(*, default_executor: str | None = None) -> None:
                         data_prefix_path,
                         configs[stage],
                         interest_pattern_settings,
+                        log=log,
+                    )
+                elif (
+                    stage == "visual_attribute_extraction"
+                    and load_visual_attribute_root is not None
+                ):
+                    record = load_visual_attribute_artifact(
+                        preflighted_visual_attributes[case_id],
+                        e,
+                        output,
+                        configs[stage],
                         log=log,
                     )
                 try:
@@ -1859,6 +2320,11 @@ def main(*, default_executor: str | None = None) -> None:
         "load_interest_pattern_path": (
             str(load_interest_pattern_root)
             if load_interest_pattern_root is not None
+            else None
+        ),
+        "load_visual_attribute_path": (
+            str(load_visual_attribute_root)
+            if load_visual_attribute_root is not None
             else None
         ),
         "case_list": sibling_logical_path(case_list_path),

@@ -478,6 +478,14 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--load-visual-attribute-path",
+        type=Path,
+        help=(
+            "load validated Person D J_attributes.json files from a prior "
+            "pipeline result directory instead of running extraction"
+        ),
+    )
+    parser.add_argument(
         "--max_roi_dxitem_inputs_per_forward",
         "--max-roi-dxitem-inputs-per-forward",
         dest="max_roi_dxitem_inputs_per_forward",
@@ -517,6 +525,16 @@ def main() -> None:
                 "--load-interest-pattern-path must be an existing directory: "
                 f"{load_interest_pattern_root}"
             )
+    load_visual_attribute_root = None
+    if args.load_visual_attribute_path is not None:
+        load_visual_attribute_root = (
+            args.load_visual_attribute_path.expanduser().resolve()
+        )
+        if not load_visual_attribute_root.is_dir():
+            raise ValueError(
+                "--load-visual-attribute-path must be an existing directory: "
+                f"{load_visual_attribute_root}"
+            )
 
     executor = args.executor or (
         "docker" if args.profile == "production" else "local"
@@ -552,6 +570,13 @@ def main() -> None:
     configs, _ = _load_profile_configs(args.profile)
     interest_pattern_settings = full_pipeline._load_interest_pattern_settings(
         configs["interest_pattern"]
+    )
+    visual_attribute_settings = (
+        full_pipeline._load_visual_attribute_settings(
+            configs["visual_attribute_extraction"]
+        )
+        if load_visual_attribute_root is not None
+        else None
     )
     criteria_by_result, criteria_provenance = load_static_criteria(
         args.visualattr_condition_path
@@ -602,6 +627,22 @@ def main() -> None:
         not requested or case["case_id"] in requested
         for case in source["case_list"]
     )
+    preflighted_visual_attributes: dict[str, dict[str, Any]] = {}
+    if load_visual_attribute_root is not None:
+        assert visual_attribute_settings is not None
+        preflighted_visual_attributes = (
+            full_pipeline.preflight_visual_attribute_artifacts(
+                load_visual_attribute_root,
+                source,
+                requested,
+                selected_case_count=selected_case_count,
+                loaded_interest_pattern_root=load_interest_pattern_root,
+                data_prefix_path=data_prefix_path,
+                executor=executor,
+                interest_pattern_settings=interest_pattern_settings,
+                visual_attribute_settings=visual_attribute_settings,
+            )
+        )
     if args.pass_to_hpc_clee:
         for raw_case in source["case_list"]:
             if requested and raw_case["case_id"] not in requested:
@@ -646,6 +687,11 @@ def main() -> None:
                     "load_interest_pattern_path": (
                         str(load_interest_pattern_root)
                         if load_interest_pattern_root is not None
+                        else None
+                    ),
+                    "load_visual_attribute_path": (
+                        str(load_visual_attribute_root)
+                        if load_visual_attribute_root is not None
                         else None
                     ),
                 },
@@ -825,25 +871,37 @@ def main() -> None:
             if not args.pass_to_hpc_clee:
                 remaining_stages.append(("clee", [d_path, h_path], i_path))
             for stage, inputs, output in remaining_stages:
-                record = full_pipeline.run_component(
-                    stage,
-                    inputs,
-                    output,
-                    configs[stage],
-                    executor=executor,
-                    log=log,
-                    external_wsi_mounts=external_wsi_mounts,
-                    runtime_config=(
-                        clee_runtime_config if stage == "clee" else None
-                    ),
-                    max_roi_dxitem_inputs_per_forward=(
-                        clee_configuration[
-                            "effective_max_roi_dxitem_inputs_per_forward"
-                        ]
-                        if stage == "clee"
-                        else None
-                    ),
-                )
+                if (
+                    stage == "visual_attribute_extraction"
+                    and load_visual_attribute_root is not None
+                ):
+                    record = full_pipeline.load_visual_attribute_artifact(
+                        preflighted_visual_attributes[case_id],
+                        e_path,
+                        output,
+                        configs[stage],
+                        log=log,
+                    )
+                else:
+                    record = full_pipeline.run_component(
+                        stage,
+                        inputs,
+                        output,
+                        configs[stage],
+                        executor=executor,
+                        log=log,
+                        external_wsi_mounts=external_wsi_mounts,
+                        runtime_config=(
+                            clee_runtime_config if stage == "clee" else None
+                        ),
+                        max_roi_dxitem_inputs_per_forward=(
+                            clee_configuration[
+                                "effective_max_roi_dxitem_inputs_per_forward"
+                            ]
+                            if stage == "clee"
+                            else None
+                        ),
+                    )
                 record["case_id"] = case_id
                 case_execution.append(record)
                 execution_records.append(record)
@@ -918,6 +976,11 @@ def main() -> None:
         "load_interest_pattern_path": (
             str(load_interest_pattern_root)
             if load_interest_pattern_root is not None
+            else None
+        ),
+        "load_visual_attribute_path": (
+            str(load_visual_attribute_root)
+            if load_visual_attribute_root is not None
             else None
         ),
         "condition_generation_model_used": False,
