@@ -1,16 +1,27 @@
+"""Person A: generate G visual-attribute queries from D and F.
+
+Conditions come from the chunkwise condition classifier (frozen Osler-4B + 6-way head, see
+``chunkwise_condition_generator``):
+
+* classes listed in the head's ``supported_classes`` (IC, DCIS, ADH, FEA, UDH, PB): conditions are
+  generated from every F chunk of the DxPair; each option records its source chunk.  A supported class
+  with no F chunks gets all options ``Not_Mentioned`` (``condition_source = "no_chunks"``).
+* ``Normal(N)``: conditions copied from the typeLevel Normal entry (``normal_default_path``); the only
+  condition reference used at inference.
+* any other class (e.g. ``Others(O)``): ``criteria_status = "unmapped"``.
+"""
+
 from __future__ import annotations
 
 from collections import defaultdict
 from copy import deepcopy
 from typing import Any
 
-from components.person_a.learnable_query_generator import (
-    LearnableQueryGenerationError,
+from components.person_a.chunkwise_condition_generator import (
+    CONDITION_MODES,
+    load_head_config,
 )
-from components.person_a.reference_data import (
-    load_histologic_mapping,
-    load_visual_template,
-)
+from components.person_a.reference_data import load_reference, load_visual_template
 from contracts.metadata import dx_items, ensure_same_case
 from contracts.runtime import cli_parser, load_config, load_inputs, write_artifact
 
@@ -23,6 +34,8 @@ CONDITION_LABELS = {
     "Negligible",
     "Not_Mentioned",
 }
+BACKEND_MODE = "chunkwise_condition_classifier"
+PROVENANCE_KEY = "chunkwise_condition_generation"
 
 
 def _index_chunks(
@@ -72,22 +85,12 @@ def _index_chunks(
     return by_dx
 
 
-def _condition_schema(visual_attrs: dict[str, Any]) -> dict[str, Any]:
-    """Return the model-output shape without any subtype-level values."""
-
-    return {
-        category: {
-            feature: {option: "Not_Mentioned" for option in definition["options"]}
-            for feature, definition in features.items()
-        }
-        for category, features in visual_attrs.items()
-    }
-
 
 def _build_learned_criteria(
     template: dict[str, Any],
     mapping_entry: dict[str, Any],
     generated: dict[str, Any],
+    include_references: list[str],
 ) -> dict[str, Any]:
     """Build diagnostic criteria solely from a template and generated values."""
 
@@ -158,11 +161,7 @@ def _build_learned_criteria(
     return {
         "version": template["version"],
         "type": "diagnosticCriteria",
-        "includeReferences": [
-            "visual_attribute_template",
-            "generated_conditions",
-            "histologic_type_mapping",
-        ],
+        "includeReferences": list(include_references),
         "typeLevel_idx": mapping_entry["typeLevel_idx"],
         "DxItem": "Histologic_Type",
         "DxResult": mapping_entry["DxResult"],
@@ -172,20 +171,24 @@ def _build_learned_criteria(
     }
 
 
-def _learnable_generator(
-    backend_config: dict[str, Any],
-    condition_schema: dict[str, Any],
-    template_provenance: dict[str, Any],
-) -> Any:
-    from components.person_a.learnable_query_generator import (
-        LearnableSoftPromptGenerator,
-    )
+def _chunkwise_generator(backend_config: dict[str, Any], visual_template: dict[str, Any]) -> Any:
+    from components.person_a.chunkwise_condition_generator import ChunkwiseConditionGenerator
 
-    return LearnableSoftPromptGenerator(
-        backend_config,
-        condition_schema=condition_schema,
-        template_provenance=template_provenance,
-    )
+    return ChunkwiseConditionGenerator(backend_config, visual_template=visual_template)
+
+
+def _load_normal_default(
+    configured_path: str, *, integrity_mode: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    document, provenance = load_reference(configured_path, integrity_mode=integrity_mode)
+    entry = document.get("entry") if isinstance(document, dict) else None
+    if not isinstance(entry, dict) or entry.get("DxResult") != "Normal(N)":
+        raise ValueError("Normal default reference must contain the Normal(N) typeLevel entry")
+    nested = {
+        group: {feature: dict(definition["conditions"]) for feature, definition in features.items()}
+        for group, features in entry["visualAttrs"].items()
+    }
+    return {"typeLevel_idx": int(entry["typeLevel_idx"]), "nested": nested}, provenance
 
 
 def build_example_artifact(
@@ -223,10 +226,16 @@ def generate_artifact(
     payload = deepcopy(dx_artifact["payload"])
     integrity_mode = config.get("asset_integrity", "enforce")
 
-    mapping, mapping_provenance = load_histologic_mapping(
-        config["histologic_mapping_path"],
-        integrity_mode=integrity_mode,
-    )
+    backend_config = deepcopy(config.get("backend") or {})
+    backend_config["asset_integrity"] = integrity_mode
+    if backend_config.get("mode") != BACKEND_MODE:
+        raise ValueError(
+            f"query generation backend.mode must be {BACKEND_MODE}; "
+            "inference has no condition-reference fallback"
+        )
+    if backend_config.get("condition_mode", "text_grounded") not in CONDITION_MODES:
+        raise ValueError(f"backend.condition_mode must be one of {CONDITION_MODES}")
+
     visual_template, template_provenance = load_visual_template(
         config["visual_attribute_template_path"],
         integrity_mode=integrity_mode,
@@ -236,33 +245,31 @@ def generate_artifact(
             "Visual attribute template conditionLabels do not match the runtime "
             "condition vocabulary"
         )
-    condition_schema = _condition_schema(visual_template["visualAttrs"])
+    head_config, head_provenance = load_head_config(
+        backend_config["head_path"], integrity_mode=integrity_mode
+    )
+    supported = dict(head_config["supported_classes"])
+    normal, normal_provenance = _load_normal_default(
+        config["normal_default_path"], integrity_mode=integrity_mode
+    )
     payload["candidateReference"] = {
         "visualAttrs": deepcopy(visual_template["visualAttrs"])
     }
-    payload.setdefault("reference_versions", {})[
-        "visual_attribute_template"
-    ] = template_provenance
-    payload["reference_versions"]["histologic_type_mapping"] = mapping_provenance
-
-    backend_config = deepcopy(config.get("backend") or {})
-    backend_config["asset_integrity"] = integrity_mode
-    backend_mode = str(backend_config.get("mode", ""))
-    if backend_mode != "learnable_soft_prompt":
-        raise ValueError(
-            "query generation backend.mode must be learnable_soft_prompt; "
-            "inference has no condition-reference fallback"
-        )
+    references = payload.setdefault("reference_versions", {})
+    references["visual_attribute_template"] = template_provenance
 
     by_dx = _index_chunks(
         dx_artifact["payload"],
         chunks_artifact["payload"]["chunks"],
     )
+    template_source = (
+        f"{template_provenance['source_name']}#sha256={template_provenance['sha256']}"
+    )
 
     query_index = 1
-    learnable_provenance: dict[str, Any] | None = None
-    learnable_generation_attempts: list[dict[str, Any]] = []
+    option_provenance: dict[str, Any] = {}
     selected_chunks_by_dx_pair: dict[str, list[dict[str, Any]]] = {}
+    normal_used = False
     for dx_item, record in dx_items(payload).items():
         record["visualAttrQueries"] = []
         if dx_item != "Histologic_Type":
@@ -270,141 +277,83 @@ def generate_artifact(
         dx_result = record["DxResultCls"]
         if not isinstance(dx_result, str):
             raise ValueError("Histologic_Type DxResultCls must be a single string")
-        mapping_entry = mapping.get(dx_result)
-        mapped_result = mapping_entry["DxResult"] if mapping_entry else None
+        dx_pair_id = record["dx_pair_id"]
+        chunks = by_dx[dx_pair_id]
         criteria: dict[str, Any] | None = None
-        chunks = by_dx[record["dx_pair_id"]]
-        used_chunks = chunks
-        if mapping_entry is not None:
-            required_chunk_count = int(
-                backend_config.get("required_chunk_count", 5)
-            )
-            if len(chunks) < required_chunk_count:
-                raise ValueError(
-                    f"DxPair {record['dx_pair_id']!r} has {len(chunks)} F chunks; "
-                    f"the trained soft prompt requires {required_chunk_count}"
-                )
-            used_chunks = chunks[:required_chunk_count]
-            selected_chunks_by_dx_pair[record["dx_pair_id"]] = [
-                {
-                    "chunk_id": chunk["chunk_id"],
-                    "retrieval_rank": int(chunk["retrieval_rank"]),
-                }
-                for chunk in used_chunks
+        mapping_source = template_source
+        if dx_result in supported:
+            selected_chunks_by_dx_pair[dx_pair_id] = [
+                {"chunk_id": chunk["chunk_id"], "retrieval_rank": int(chunk["retrieval_rank"])}
+                for chunk in chunks
             ]
-            if generator is None:
-                generator = _learnable_generator(
-                    backend_config,
-                    condition_schema,
-                    template_provenance,
-                )
-            dx_text = record.get("DxResultRawTxt") or record["DxResultTxt"]
-            retry_with_canonical_dx = bool(
-                backend_config.get("retry_with_canonical_dx", False)
-            )
-            try:
-                generated = generator.generate(dx_text, used_chunks)
-            except LearnableQueryGenerationError as first_error:
-                first_diagnostics = deepcopy(
-                    getattr(generator, "last_generation_diagnostics", {})
-                )
-                learnable_generation_attempts.append(
-                    {
-                        "dx_pair_id": record["dx_pair_id"],
-                        "input_strategy": "raw_dx_text",
-                        "status": "rejected",
-                        **first_diagnostics,
-                        "error": str(first_error).split(
-                            "; response context=", 1
-                        )[0],
-                    }
-                )
-                canonical_dx_text = str(mapped_result or "").strip()
-                if (
-                    not retry_with_canonical_dx
-                    or not canonical_dx_text
-                    or canonical_dx_text == str(dx_text).strip()
-                ):
-                    raise
-                generated = generator.generate(canonical_dx_text, used_chunks)
-                learnable_generation_attempts.append(
-                    {
-                        "dx_pair_id": record["dx_pair_id"],
-                        "input_strategy": "canonical_mapped_dx",
-                        "status": "accepted",
-                        **deepcopy(
-                            getattr(
-                                generator,
-                                "last_generation_diagnostics",
-                                {},
-                            )
-                        ),
-                    }
-                )
+            if chunks:
+                if generator is None:
+                    generator = _chunkwise_generator(backend_config, visual_template)
+                nested, options = generator.generate(chunks)
+                source = backend_config.get("condition_mode", "text_grounded")
             else:
-                learnable_generation_attempts.append(
-                    {
-                        "dx_pair_id": record["dx_pair_id"],
-                        "input_strategy": "raw_dx_text",
-                        "status": "accepted",
-                        **deepcopy(
-                            getattr(
-                                generator,
-                                "last_generation_diagnostics",
-                                {},
-                            )
-                        ),
-                    }
-                )
+                nested = {
+                    group: {feature: {option: "Not_Mentioned" for option in definition["options"]}
+                            for feature, definition in features.items()}
+                    for group, features in visual_template["visualAttrs"].items()
+                }
+                options, source = None, "no_chunks"
             criteria = _build_learned_criteria(
                 visual_template,
-                mapping_entry,
-                generated,
+                {"DxResult": dx_result, "typeLevel_idx": int(supported[dx_result])},
+                nested,
+                ["visual_attribute_template", "chunkwise_generated_conditions"],
             )
-            learnable_provenance = deepcopy(generator.provenance)
-            learnable_provenance["condition_source"] = "model_generation_only"
-        evidence = " ".join(chunk["text"] for chunk in used_chunks)
-        status = "mapped" if criteria is not None else "unmapped"
-        mapping_source = (
-            f"{mapping_provenance['source_name']}#sha256="
-            f"{mapping_provenance['sha256']}"
-            f";{template_provenance['source_name']}#sha256="
-            f"{template_provenance['sha256']}"
-        )
-        if learnable_provenance is not None and criteria is not None:
+            option_provenance[dx_pair_id] = {"DxResult": dx_result, "condition_source": source,
+                                             "options": options}
+            mapping_source += f";chunkwise_head#sha256={head_provenance['sha256']}"
+        elif dx_result == "Normal(N)":
+            criteria = _build_learned_criteria(
+                visual_template,
+                {"DxResult": dx_result, "typeLevel_idx": normal["typeLevel_idx"]},
+                normal["nested"],
+                ["visual_attribute_template", "normal_typeLevel_default"],
+            )
+            normal_used = True
+            option_provenance[dx_pair_id] = {"DxResult": dx_result, "condition_source": "typeLevel_default",
+                                             "options": None}
             mapping_source += (
-                ";soft_prompt#sha256="
-                f"{learnable_provenance['checkpoint_sha256']}"
+                f";{normal_provenance['source_name']}#sha256={normal_provenance['sha256']}"
             )
+        evidence = " ".join(chunk["text"] for chunk in chunks)
         record["visualAttrQueries"].append(
             {
                 "query_id": f"{case_id}-query-{query_index:03d}",
-                "dx_pair_id": record["dx_pair_id"],
+                "dx_pair_id": dx_pair_id,
                 "text": evidence or f"Evaluate visual criteria for {dx_result}.",
-                "criteria_status": status,
+                "criteria_status": "mapped" if criteria is not None else "unmapped",
                 "diagnosticCriteria": deepcopy(criteria),
                 "mapping_source": mapping_source,
-                "chunk_ids": [chunk["chunk_id"] for chunk in used_chunks],
+                "chunk_ids": [chunk["chunk_id"] for chunk in chunks],
             }
         )
         query_index += 1
 
-    if learnable_provenance is not None:
-        learnable_provenance["chunk_selection_rule"] = (
-            "ascending_retrieval_rank_top_n"
-        )
-        learnable_provenance["selected_chunks_by_dx_pair"] = (
-            selected_chunks_by_dx_pair
-        )
-        learnable_provenance["canonical_dx_retry_enabled"] = bool(
-            backend_config.get("retry_with_canonical_dx", False)
-        )
-        learnable_provenance["generation_attempts"] = (
-            learnable_generation_attempts
-        )
-        payload["reference_versions"][
-            "learnable_query_generation"
-        ] = learnable_provenance
+    provenance: dict[str, Any] = (
+        deepcopy(generator.provenance)
+        if generator is not None
+        else {
+            "generator": "chunkwise_condition_classifier",
+            "condition_mode": backend_config.get("condition_mode", "text_grounded"),
+            "model_loaded": False,
+        }
+    )
+    provenance.update(
+        {
+            "head_config": head_provenance,
+            "supported_classes": supported,
+            "selected_chunks_by_dx_pair": selected_chunks_by_dx_pair,
+            "option_provenance_by_dx_pair": option_provenance,
+        }
+    )
+    if normal_used:
+        provenance["normal_typeLevel_default"] = normal_provenance
+    references[PROVENANCE_KEY] = provenance
 
     return {
         "contract": "G.VisualAttributeQueries",

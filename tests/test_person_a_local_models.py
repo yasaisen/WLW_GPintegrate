@@ -6,7 +6,6 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -15,10 +14,6 @@ from components.person_a.asset_integrity import (
 )
 from components.person_a.hf_snapshot_manifest import build_snapshot_manifest
 from components.person_a.local_model_integrity import verify_local_model
-from components.person_a.learnable_query_generator import (
-    CONDITION_LABELS, TARGET_FORMAT, LearnableSoftPromptGenerator,
-    LearnableQueryGenerationError,
-)
 from contracts.paths import REFERENCE_ROOT, RUN_ROOT, sibling_logical_path
 from contracts.runtime import validate_artifact
 
@@ -74,7 +69,7 @@ class LocalModelTests(unittest.TestCase):
     def test_query_generation_model_config_has_trusted_pinned_manifest(self) -> None:
         component = MANIFEST_PATH.parent
         assets = load_external_asset_manifest()["assets"]
-        query = json.loads((component / "configs/query_generation.learnable.json").read_text(encoding="utf-8"))["backend"]
+        query = json.loads((component / "configs/query_generation.production.json").read_text(encoding="utf-8"))["backend"]
         for config in (query,):
             model_id = config.get("model_id", config.get("model_name"))
             entries = [asset for asset in assets if asset.get("source") == f"huggingface:{model_id}"]
@@ -308,100 +303,6 @@ class LocalModelTests(unittest.TestCase):
                 self.verify()
         finally:
             link.unlink()
-
-    def fake_modules(self):
-        model = MagicMock()
-        model.to.return_value = model
-        model.parameters.return_value = []
-        model.hf_device_map = {}
-        model.get_input_embeddings.return_value = SimpleNamespace(
-            embedding_dim=1152, weight=SimpleNamespace(device="cpu", dtype="float32"),
-        )
-        tokenizer = SimpleNamespace(pad_token=None, eos_token="<eos>")
-        transformers = SimpleNamespace(
-            AutoTokenizer=MagicMock(), AutoModelForCausalLM=MagicMock(),
-        )
-        transformers.AutoTokenizer.from_pretrained.return_value = tokenizer
-        transformers.AutoModelForCausalLM.from_pretrained.return_value = model
-        torch = SimpleNamespace(
-            cuda=SimpleNamespace(is_available=lambda: False),
-            float32="float32", float16="float16", bfloat16="bfloat16", load=MagicMock(),
-        )
-        return torch, transformers
-
-    def gemma(self):
-        checkpoint = self.directory / "soft-prompt.pt"
-        checkpoint.write_bytes(b"synthetic prompt")
-        return LearnableSoftPromptGenerator(
-            {
-                "model_name": self.model_id,
-                "model_revision": self.revision,
-                "model_path": str(self.root),
-                "checkpoint_path": str(checkpoint),
-                "asset_integrity": "record_only",
-                "require_cuda": False,
-            },
-            condition_schema={"Group": {"Feature": {"Present": "Not_Mentioned"}}},
-            template_provenance={
-                "source_name": "visual_attribute_template.json",
-                "sha256": "a" * 64,
-            },
-        )
-
-    def checkpoint(self, generator):
-        tensor = MagicMock(ndim=2, shape=(64, 1152))
-        return {
-            "soft_prompt": tensor, "model_name": self.model_id,
-            "model_revision": self.revision, "target_format": TARGET_FORMAT,
-            "template_sha256": generator.provenance["visual_attribute_template"]["sha256"],
-            "condition_labels": sorted(CONDITION_LABELS),
-        }
-
-    def test_query_loader_uses_verified_local_path_without_token(self) -> None:
-        torch, transformers = self.fake_modules()
-        loader = self.gemma()
-        torch.load.return_value = self.checkpoint(loader)
-        with patch.dict("sys.modules", {"torch": torch, "transformers": transformers}), \
-             patch.dict("os.environ", {}, clear=True), \
-             patch("components.person_a.learnable_query_generator.verify_local_model", side_effect=self.verify):
-            loader._load()
-        for factory in (
-            transformers.AutoTokenizer,
-            transformers.AutoModelForCausalLM,
-        ):
-            args, kwargs = factory.from_pretrained.call_args
-            self.assertEqual((str(self.root),), args)
-            self.assertTrue(kwargs["local_files_only"])
-            self.assertNotIn("token", kwargs)
-            self.assertNotIn("revision", kwargs)
-        self.assertTrue(loader.provenance["model_integrity"]["integrity_verified"])
-
-    def test_query_loader_rejects_tamper_before_transformers(self) -> None:
-        torch, transformers = self.fake_modules()
-        (self.root / "config.json").write_text('[]\n', encoding="utf-8")
-        loader = self.gemma()
-        with patch.dict("sys.modules", {"torch": torch, "transformers": transformers}), \
-             patch("components.person_a.learnable_query_generator.verify_local_model", side_effect=self.verify):
-            with self.assertRaisesRegex(ExternalAssetIntegrityError, "SHA-256 mismatch"):
-                loader._load()
-        for factory in (
-            transformers.AutoTokenizer,
-            transformers.AutoModelForCausalLM,
-        ):
-            factory.from_pretrained.assert_not_called()
-
-    def test_soft_prompt_model_identity_and_revision_checks_remain(self) -> None:
-        torch, transformers = self.fake_modules()
-        generator = self.gemma()
-        for key in ("model_name", "model_revision"):
-            checkpoint = self.checkpoint(generator)
-            checkpoint[key] = "wrong"
-            torch.load.return_value = checkpoint
-            with self.subTest(key=key), \
-                 patch.dict("sys.modules", {"torch": torch, "transformers": transformers}), \
-                 patch("components.person_a.learnable_query_generator.verify_local_model", side_effect=self.verify):
-                with self.assertRaises(LearnableQueryGenerationError):
-                    generator._load()
 
     def test_d_rule_decomposer_records_model_free_execution(self) -> None:
         from components.person_a.report_decompose import build_artifact

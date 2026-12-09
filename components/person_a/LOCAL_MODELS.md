@@ -1,4 +1,4 @@
-# Fixed local models (Person A 0.10.0)
+# Fixed local models (Person A 0.11.0)
 
 Production reads complete, self-contained model directories from read-only
 `reference/person_a/checkpoint/`. It does not reconstruct an HF cache, download
@@ -6,11 +6,11 @@ weights, or use a token at inference time.
 
 | Model ID | Pinned revision | Model directory below `reference/person_a/checkpoint/` | Delivery |
 |---|---|---|---|
-| `google/gemma-3-1b-it` | `dcc83ea841ab6100d6b47a070329e1ba4cf78752` | `gemma-3-1b-it/` | Fixed seven-file manifest supplied |
+| `abhinand/Osler-4B` | `d084b5cae41858251933eaad2f3db50bda2b2b40` | `Osler-4B/` | Fixed 27-file manifest supplied |
 
-The soft-prompt `.pt` remains alongside this directory. The path above is the
-canonical layout used by Query Generation and `external-assets.yaml`. Report
-Decompose is rule-based and has no model dependency.
+The trained condition head (`chunkwise_condition_head/head.safetensors` and
+`head_config.json`) sits next to this directory and is verified as two
+single-file assets. Report Decompose is rule-based and has no model dependency.
 
 ## Preparation (before deployment)
 
@@ -18,28 +18,24 @@ Decompose is rule-based and has no model dependency.
    model's license. A download token, when necessary, belongs only to this
    preparation step. Do not publish weights or credentials in Git or an image.
 2. Materialize the complete required snapshot into the directory above. Copy
-   file bytes rather than links to an HF blob store. The Gemma export contains
-   `added_tokens.json`, `config.json`, `generation_config.json`,
-   `model.safetensors`, `special_tokens_map.json`, `tokenizer.json`, and
-   `tokenizer_config.json` (2,034,354,586 bytes total).
+   (or hard-link) file bytes rather than symlinks into an HF blob store. The
+   Osler-4B export holds 27 files (two safetensors shards, `readout.safetensors`,
+   tokenizer/config files, `decision_config.json`, and the `source/` protocol
+   reference); see `model-manifests/Osler-4B-d084b5c.snapshot.json`.
 3. Verify against the trusted, pre-established manifest. Keep tree metadata
    in the component and model bytes outside it. Do not add download/cache
    metadata or extra files to the model directory.
 
-The Gemma metadata originated in the handoff manifest with SHA-256
-`60568de4fdcf4c2e3e294141be14d4ba1ef459e09646a2b2b97ce8019280d7bf`.
-Only CRLF line endings were normalized to LF for portable Git checkouts;
-`.gitattributes` fixes LF for these metadata files. The committed manifest SHA-256
-is `0925391b778e16eed1025e8c8581905f4c51a62022e49337aef4dcad2056d0b0`.
-Its file sizes/hashes, model ID, and revision are unchanged. No model content
-was used to generate a new runtime baseline.
+The Osler-4B manifest was generated in lab_25 from the pinned HF snapshot
+directory (hard-linked into `reference/person_a/checkpoint/Osler-4B/`); its
+SHA-256 is `28de6f86da7bab44d0207f9ed1594d875dee14e497268e57102a04651b639bee`.
 
 The network-enabled preparation CLI uses the shipped expected manifests and
 keeps its download staging/cache under sibling `run/`:
 
 ```powershell
 # Supply an authorized HF_TOKEN in the preparation process environment.
-python -m components.person_a.prepare_local_models --asset gemma-query-generator
+python -m components.person_a.prepare_local_models --asset osler-condition-backbone
 ```
 
 This command deliberately enables Hub access only for preparation. It never
@@ -55,9 +51,9 @@ Run from the repository root; no Transformers/GPU is required:
 
 ```bash
 python -m components.person_a.local_model_integrity \
-  --model-path ../reference/person_a/checkpoint/gemma-3-1b-it \
-  --model-id google/gemma-3-1b-it \
-  --revision dcc83ea841ab6100d6b47a070329e1ba4cf78752
+  --model-path ../reference/person_a/checkpoint/Osler-4B \
+  --model-id abhinand/Osler-4B \
+  --revision d084b5cae41858251933eaad2f3db50bda2b2b40
 ```
 
 Verification first checks the asset's declared path, source and pinned revision,
@@ -84,7 +80,7 @@ Successful model use records `model_id`, `model_revision`, logical `model_path`,
 manifest name/SHA-256, canonical `tree_sha256`, file count/total bytes,
 `integrity_verified: true`, and `local_files_only: true` in:
 
-- G: `payload.reference_versions.learnable_query_generation.model_integrity`.
+- G: `payload.reference_versions.chunkwise_condition_generation.model_integrity`.
 
 Rule-based D records no model verification. Failure does not produce a partial
 D/G. The D/G schema and Query Generation ranking policy are unchanged.
@@ -100,45 +96,13 @@ docker compose -f integration/compose.yaml config --quiet
 Synthetic tests cover relocated local directories, missing/extra files, size
 and same-size digest tampering, revision/identity mismatch, trusted manifest
 mismatch, unsafe paths, symlink escape, same-process manifest refresh,
-token-free local-only loaders and retained soft-prompt compatibility checks.
+and the token-free local-only verification path.
 Symlink creation tests skip explicitly on Windows accounts lacking the OS
 privilege; run them on Linux for complete coverage. Mock tests do not establish
 real model inference; report real GPU/offline checks separately.
 
-## Reproducible acceptance
+## Acceptance
 
-From the repository root in an ordinary user PowerShell with Docker access:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File components/person_a/validate_local_delivery.ps1 -PrepareModels
-```
-
-With `-PrepareModels`, the script prepares missing pinned model files using the
-existing authorized `HF_TOKEN` in `integration/.env`. Only those preparation
-containers have network access and a writable reference mount; the token is
-never passed to inference. Omit the switch when models are already prepared.
-
-The script makes a clean image build, executes root and canonical CLI tests in
-Linux against an isolated writable copy of the five Person A assets and the two
-small Person E fixture JSONs required by the full repository suite, then invokes
-rule-based D and real Gemma using `/reference:ro`, `--network none`, and no token
-file. It checks schema-valid D/G and their provenance. Logs, outputs
-and `acceptance-summary.json` go under sibling `run/output/`. Failure is non-zero
-and is recorded as failed, including missing Docker permission or missing assets.
-
-The model smoke test uses a synthetic case and five
-`Atypical Ductal Hyperplasia(ADH)` chunks from the mounted,
-SHA-verified reference vocabulary. Restricted source text is written only to
-`run/`; it is never committed. F uses explicitly synthetic retrieval metadata and
-whitespace token counts. This establishes model execution, not retrieval quality
-or generalization accuracy. Public generic F fixtures are for contract checks;
-model-generated malformed JSON is rejected rather than repaired.
-
-### Reusing a previously built environment
-
-After Python/config changes, use `-CachedBuild` to rebuild the image while reusing
-unchanged dependency layers. Use `-SkipBuild` only when the runtime bytes have not
-changed. The harness compares SHA-256 of image Python/config/schema/manifest files
-with the checkout before running tests, so a stale image fails immediately.
-The default still uses `--no-cache`; cached builds are recorded separately and
-are not reported as a new clean build.
+Real-model acceptance for 0.11.0 was run in lab_25: the Docker image was
+executed with `/reference:ro` and `--network none` on the lab_24 Exp-4 cases,
+and its G was compared option by option with the lab_25 reference outputs.

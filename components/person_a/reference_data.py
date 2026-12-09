@@ -59,51 +59,6 @@ def load_dx_candidates(
     return structured_report, provenance
 
 
-def load_histologic_mapping(
-    configured_path: str | Path,
-    *,
-    integrity_mode: str = "enforce",
-) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    document, provenance = load_reference(
-        configured_path, integrity_mode=integrity_mode
-    )
-    mapping = document.get("Histologic_Type_mappingTable")
-    if not isinstance(mapping, dict):
-        raise ValueError("Histologic Type mapping table must be an object")
-    for result_class, entry in mapping.items():
-        if not isinstance(result_class, str) or not result_class:
-            raise ValueError("Histologic Type mapping keys must be non-empty strings")
-        if not isinstance(entry, dict):
-            raise ValueError(
-                f"Histologic Type mapping {result_class!r} must be an object"
-            )
-        dx_result = entry.get("DxResult")
-        type_level_idx = entry.get("typeLevel_idx")
-        if not isinstance(dx_result, str) or not dx_result:
-            raise ValueError(
-                f"Histologic Type mapping {result_class!r} needs DxResult"
-            )
-        if not isinstance(type_level_idx, int) or type_level_idx < 0:
-            raise ValueError(
-                f"Histologic Type mapping {result_class!r} needs a non-negative "
-                "typeLevel_idx"
-            )
-        require_canonical_histologic_type(
-            result_class,
-            context="Histologic Type mapping key",
-        )
-        require_canonical_histologic_type(
-            dx_result,
-            context=f"Histologic Type mapping {result_class!r} DxResult",
-        )
-        if dx_result != result_class:
-            raise ValueError(
-                f"Histologic Type mapping key {result_class!r} must equal "
-                f"DxResult {dx_result!r}"
-            )
-    return mapping, provenance
-
-
 def load_report_histologic_mapping(
     configured_path: str | Path,
     *,

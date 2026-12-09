@@ -21,9 +21,9 @@ from contracts.paths import REFERENCE_ROOT, RUN_ROOT, resolve_run_path
 
 
 SIF_IMAGES = {
-    "report_decompose": ("WLW_SIF_PERSON_A", "wlw-person-a_0.10.0.sif"),
-    "query_generation": ("WLW_SIF_PERSON_A", "wlw-person-a_0.10.0.sif"),
-    "knowledge_retrieval": ("WLW_SIF_PERSON_B", "wlw-person-b_0.5.0.sif"),
+    "report_decompose": ("WLW_SIF_PERSON_A", "wlw-person-a_0.11.0.sif"),
+    "query_generation": ("WLW_SIF_PERSON_A", "wlw-person-a_0.11.0.sif"),
+    "knowledge_retrieval": ("WLW_SIF_PERSON_B", "wlw-person-b_0.5.1.sif"),
     "interest_pattern": ("WLW_SIF_PERSON_C", "wlw-person-c_0.5.0.sif"),
     "visual_attribute_extraction": ("WLW_SIF_PERSON_D", "wlw-person-d_2.3.0.sif"),
     "visual_filter": ("WLW_SIF_PERSON_D", "wlw-person-d_2.3.0.sif"),

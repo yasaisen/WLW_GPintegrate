@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "model_id": "abhinand/Osler-4B",
+  "revision": "d084b5cae41858251933eaad2f3db50bda2b2b40",
+  "files": [
+    {
+      "path": ".eval_results/meddecide-bench.yaml",
+      "size": 1076,
+      "sha256": "eda65970447a51ec119084e5de7d14e7b8a58bbe629c31cf1b88e143fc237b3b"
+    },
+    {
+      "path": ".gitattributes",
+      "size": 1570,
+      "sha256": "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930"
+    },
+    {
+      "path": "LICENSE",
+      "size": 11544,
+      "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+    },
+    {
+      "path": "NOTICE",
+      "size": 132,
+      "sha256": "381fb81e814716a5ef8e5eae26a08607d052cf12f019dba9da9e81298ef5cb75"
+    },
+    {
+      "path": "README.md",
+      "size": 13033,
+      "sha256": "c1a47e995f8ac2a0cf1382d6c1aa12f737a552204653263e079558507f5a0cdd"
+    },
+    {
+      "path": "calibration.json",
+      "size": 280,
+      "sha256": "da80aca73d118f9030b9d5adc0740a8c5dd594255783cd29c4ce6167ce584e17"
+    },
+    {
+      "path": "chat_template.jinja",
+      "size": 7756,
+      "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
+    },
+    {
+      "path": "config.json",
+      "size": 2966,
+      "sha256": "647ee983d14294059178d61081b4eb66c0fb2aeff52ce776f9f696826698301c"
+    },
+    {
+      "path": "decision_config.json",
+      "size": 5580,
+      "sha256": "b5b6a0ca0c09c3371d2def2455d495b7b1c4054eb1738d4d2d60c1bd13d5581a"
+    },
+    {
+      "path": "joint_config.json",
+      "size": 248,
+      "sha256": "ecc88efc2a8ebd81ddf93f7d722e35b2829fd7526b5ce754db53395aa49fb510"
+    },
+    {
+      "path": "model-00001-of-00002.safetensors",
+      "size": 4972946624,
+      "sha256": "b26c488e8835c82b51ca0cc5bed1963ae6e050cdb2e3fa3d93e0dd2d2fcad584"
+    },
+    {
+      "path": "model-00002-of-00002.safetensors",
+      "size": 4105669472,
+      "sha256": "8cc2033c1a2078174f7dab3be72d38fa06808f41ca1669de52c5b4c3d4cbc7cd"
+    },
+    {
+      "path": "model.safetensors.index.json",
+      "size": 61898,
+      "sha256": "0597ef32377f77ec490bbce02e5e3fd1d0b8e3b00b2ef500cd9306d445ab0f5c"
+    },
+    {
+      "path": "modeling_osler.py",
+      "size": 4561,
+      "sha256": "205da29f11402346dca354e7fc683ff0ebcc53dab7f4b93b5eca2394c84ec024"
+    },
+    {
+      "path": "processor_config.json",
+      "size": 1219,
+      "sha256": "b4b905eee2d1cf96dcbdac1c68b35113c8151958a4c1f76667242b01168572cd"
+    },
+    {
+      "path": "readout.safetensors",
+      "size": 1305712,
+      "sha256": "fddd6eaa5e8a62362e9a93a40124a9b53d9516c801aaf9f1f7afbb004d298600"
+    },
+    {
+      "path": "requirements-fast.txt",
+      "size": 50,
+      "sha256": "2c1d756f1be3b408ddacad3485f140a9099c066ec5ae83ecce9c916bd0046b3c"
+    },
+    {
+      "path": "requirements.txt",
+      "size": 113,
+      "sha256": "ba5651e48af38608f3c43bbb8557a5b1a8b33082b8be86e6fb186332f0f7016d"
+    },
+    {
+      "path": "source/pyproject.toml",
+      "size": 583,
+      "sha256": "d89014942e02c01f0bbc3f4f2be4034cc6910f2efba91c5747947996a403ad78"
+    },
+    {
+      "path": "source/src/pplx_decider/__init__.py",
+      "size": 569,
+      "sha256": "48c26c24432476f2e4a43486d60e24ee0a6e124093a38fb8803686e99fecb5b3"
+    },
+    {
+      "path": "source/src/pplx_decider/fast.py",
+      "size": 19003,
+      "sha256": "afef05e1935be967b6ab6015bea3c86933dd5a45b7f349b0ed2ab5788a66cdbc"
+    },
+    {
+      "path": "source/src/pplx_decider/model.py",
+      "size": 14730,
+      "sha256": "6a511abd9ac8d33a45802d3c08948a877013446b123ec70bad3e6ba1e4eda732"
+    },
+    {
+      "path": "source/src/pplx_decider/protocol.py",
+      "size": 12572,
+      "sha256": "b29d7a50d7214bd42397f8d3ddd5b5706cb8da2b257e175bf89b5a8da455d6a0"
+    },
+    {
+      "path": "source/src/pplx_decider/py.typed",
+      "size": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "source/src/pplx_decider/types.py",
+      "size": 2550,
+      "sha256": "3de3e545d81692346f65c0f4ff9843952696a12f7b357cf6a5d0e8545badff8a"
+    },
+    {
+      "path": "tokenizer.json",
+      "size": 19989492,
+      "sha256": "6f32ce20dc35f57a7f9ad1eac03525bd7d30f9df8cea6507e958279cc3657706"
+    },
+    {
+      "path": "tokenizer_config.json",
+      "size": 1268,
+      "sha256": "188cf0b9db5cfd6e92f1b63c646f5975be6f8383c6c9a2fa5dc2b48a8b229402"
+    }
+  ]
+}

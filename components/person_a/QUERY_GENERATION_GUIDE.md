@@ -14,73 +14,94 @@ D and F must share `case_id`. F chunks are joined to a diagnosis by
 ## Backends
 
 - `example`: deterministic public contract fixture.
-- `learnable_soft_prompt`: run Gemma with the mounted Stage 2 `.pt`; production
-  uses exactly three F chunks for each mapped Histologic Type by default.
+- `chunkwise_condition_classifier` (production): frozen Osler-4B backbone plus a
+  thin trained head, developed and evaluated in `research_main_v3/lab_25`.
 
-The delivered checkpoint does not encode a chunk-count field and was originally
-integrated under a three-chunk assumption. Reusing it with a different
-`--chunk_num` is an experimental inference setting, not evidence of training at
-that chunk count.
+### How conditions are produced
 
-The learned backend emits every canonical visual option with one condition:
-`Must_True`, `Must_False`, `High_Possibly_True`, `Low_Possibly_True`,
-`Negligible`, or `Not_Mentioned`. Runtime projects parsed model output onto the
-condition-free canonical template. Unexpected nodes are discarded; missing
-nodes, wrong structural types, and illegal condition values are replaced with
-`Not_Mentioned`.
+1. Every F chunk of the DxPair is encoded **independently**: one forward pass of
+   Osler-4B (noncausal attention, Osler's joint multi-question protocol) whose
+   prompt holds the chunk (`Literature`, `Section`, text) followed by one
+   question per template option (138 options, six answer codes each).
+2. The last hidden state at each option's readout marker goes through the head
+   (3 seeds, mean softmax), giving probabilities over `Must_True`,
+   `Must_False`, `High_Possibly_True`, `Low_Possibly_True`, `Negligible` and
+   `Not_Mentioned`.
+3. Per option, the chunk with the highest P(mentioned) = 1 − P(Not_Mentioned)
+   supplies the condition if P(mentioned) ≥ the mention threshold (`"val"` =
+   the validation-tuned value stored in `head_config.json`, 0.75); otherwise the
+   option stays `Not_Mentioned`.
 
-Schema-valid F is not itself a guarantee of usable evidence or valid model
-output. Generic/uninformative chunk text can produce malformed JSON, which the
-runtime rejects without repairing or writing a partial artifact. Schema or
-condition mismatches do not trigger a retry: the normalized first result is
-accepted. The production profile may rerun only an unparseable response with
-the canonical mapped diagnosis instead of the raw report phrase. Attempt
-status, response hashes, input strategies, missing/unexpected/wrong-type paths,
-invalid values, and filled condition paths are recorded under
-`reference_versions.learnable_query_generation.generation_attempts`.
-This is a model retry. There is no condition-reference fallback.
-The local-delivery smoke uses five condition-free
-`Atypical Ductal Hyperplasia(ADH)` evidence texts from a
-dedicated smoke asset to check execution, not retrieval/generalization quality.
+Because chunks are processed one at a time, **any number of chunks works**;
+there is no `required_chunk_count`. `--chunk_num` in the runners only changes
+Person B's retrieval.
+
+`Not_Mentioned` means the retrieved text does not say; `Must_False` means the
+text explicitly negates the option (it should not appear).
+
+### Routing by Histologic Type
+
+| DxResultCls | G conditions | `criteria_status` |
+|---|---|---|
+| Head `supported_classes`: IC, DCIS, ADH, FEA, UDH, PB | chunkwise classifier over all F chunks | `mapped` |
+| supported class with 0 F chunks | all `Not_Mentioned`, `condition_source = "no_chunks"` | `mapped` |
+| `Normal(N)` | copied from `normal_typeLevel_default.json` (typeLevel Normal entry) | `mapped` |
+| anything else (e.g. `Others(O)`) | none | `unmapped` |
+
+`Normal(N)` has no literature retrieval; its typeLevel default is the only
+condition reference used at inference and is labeled
+`condition_source = "typeLevel_default"`.
+
+### condition_mode
+
+| value | meaning |
+|---|---|
+| `text_grounded` (default) | only conditions stated by a chunk; every condition records its source chunk |
+| `hybrid_zsfill` (control) | `text_grounded`, then each `Not_Mentioned` option is filled from Osler's zero-shot readout (`condition_source = "osler_zeroshot_readout"`): a model prior, not text evidence |
+
+Set it in `configs/query_generation.production.json` (`backend.condition_mode`).
+
+### Provenance
+
+`payload.reference_versions.chunkwise_condition_generation` records model and
+head integrity, the threshold, `selected_chunks_by_dx_pair`, and for every
+option `option_provenance_by_dx_pair[dx_pair_id].options["Group|Feature|Option"]`:
+`condition`, `condition_source`, `source_chunk_id`, `source_retrieval_rank`,
+`p_mentioned_max`, `p_condition` and the head's `chunk_probs`.
 
 ## Required external files
 
 ```text
 reference/person_a/
 ├── checkpoint/
-│   ├── gemma-3-1b-it/                 # all seven files from the pinned tree manifest
-│   └── soft_prompt_stage2_64SP_50epoch_chunk_option_conditions_retrieval_mixed_best.pt
+│   ├── Osler-4B/                      # all files from the pinned tree manifest
+│   └── chunkwise_condition_head/
+│       ├── head.safetensors
+│       └── head_config.json
 └── template_ref/
-    ├── Histologic_Type_mappingTable.json
-    ├── visual_attribute_template_v1.2.1.json
-    └── query_generation_smoke_evidence.json
+    ├── normal_typeLevel_default.json
+    └── visual_attribute_template_v1.2.1.json
 ```
 
-Mount `reference/` at `/reference:ro`. The configured `model_path` is
-`../reference/person_a/checkpoint/gemma-3-1b-it`; identity remains
-`google/gemma-3-1b-it`, revision `dcc83ea841ab6100d6b47a070329e1ba4cf78752`.
-The loader checks the fixed manifest and every model file before local-only
-loading. No HF token, cache reconstruction, or network is needed. G records
-verification under `reference_versions.learnable_query_generation.model_integrity`.
-See [LOCAL_MODELS.md](LOCAL_MODELS.md) for the exact preparation policy.
+Mount `reference/` at `/reference:ro`. Identity `abhinand/Osler-4B`, revision
+`d084b5cae41858251933eaad2f3db50bda2b2b40`. The loader checks the fixed tree
+manifest and every model file before local-only loading, and checks the head
+files by SHA-256 (`external-assets.yaml`). The head's `option_keys` must equal
+the template's option order, and its backbone revision must equal the config's.
 
-Person B only needs to provide schema-valid F chunks containing `dx_pair_id`,
-`chunk_id`, and non-empty `text`. Person A does not import Person B code.
-Chunks for each DxPair are ordered by ascending `retrieval_rank`; the learned
-backend uses the configured top N (three in production by default). Duplicate `chunk_id`,
-duplicate rank within one DxPair, or a chunk whose `dx_pair_id` is absent from
-D is rejected. G records the selected IDs and ranks in provenance.
+Person B provides schema-valid F chunks with `dx_pair_id`, `chunk_id`,
+`retrieval_rank` and `text`; `literature_title` and `section_title` are used in
+the prompt. A duplicate `chunk_id`, a duplicate rank within one DxPair, or a
+chunk whose `dx_pair_id` is absent from D is rejected.
 
 ## Run without Docker
-
-Learned backend:
 
 ```bash
 python -m components.person_a.query_generation \
   --input ../run/output/work/D_dx_pairs.json \
   --input ../run/output/work/F_chunks.json \
   --output ../run/output/work/G_queries.json \
-  --config components/person_a/configs/query_generation.learnable.json
+  --config components/person_a/configs/query_generation.production.json
 ```
 
 ## Run with Docker
@@ -93,31 +114,26 @@ docker run --rm --gpus all --network none \
   -v "$(pwd)/../reference:/reference:ro" \
   -v "$(pwd)/../run:/run" \
   --entrypoint python \
-  wlw/person-a:0.10.0 \
+  wlw/person-a:0.11.0-lab25-production \
   -m components.person_a.query_generation \
   --input /run/output/work/D_dx_pairs.json \
   --input /run/output/work/F_chunks.json \
   --output /run/output/work/G_queries.json \
-  --config /app/components/person_a/configs/query_generation.learnable.json
+  --config /app/components/person_a/configs/query_generation.production.json
 ```
 
-`query_generation.learnable.json` limits GPU placement and offloads remaining
-BF16 layers to host RAM for low-memory GPUs. On an HPC GPU with sufficient VRAM,
-set `device_map_strategy` to `single_device` in a config under
-`components/person_a/configs/`. Host RAM budget is 16 GB including up to 12 GiB
-CPU offload and overhead; hardware minima remain unverified.
+Query Generation uses one GPU. Measured on an RTX 4090: peak 11.2 GB; about 18 s
+per case with 3 chunks and 26 s with 7, including model load.
 
 ## Acceptance checks
 
-- Local model files match the fixed tree manifest before any Transformers load.
+- Local model files match the fixed tree manifest before any Transformers load;
+  head files match their declared SHA-256.
 - D and F pass their schemas and share `case_id`.
-- Each mapped Histologic Type has at least the configured number of matching F chunks.
 - F has unique chunk IDs and unique retrieval ranks per DxPair, with no foreign
   `dx_pair_id` values.
 - Query `dx_pair_id` and `chunk_ids` identify the actual inputs used.
-- Every canonical visual option receives exactly one legal condition after
-  schema normalization.
-- Every dropped or filled model path is recorded in generation provenance.
+- Every canonical visual option receives exactly one legal condition with
+  recorded provenance.
 - G passes `G_visual_attribute_queries.schema.json` and preserves D metadata.
-- Missing assets, model/GPU failures, or unparseable model output exit non-zero
-  and do not leave a partial G.
+- Missing assets or model/GPU failures exit non-zero and do not leave a partial G.

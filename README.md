@@ -148,8 +148,8 @@ python pipeline/run_ABpipeline.py \
   --chunk_num=5
 ```
 
-Runner 會同步設定 Person B 的 `top_k`、`candidate_k`、`min_chunks`，以及 Person A 的
-`required_chunk_count`。實際生效的 config 會保存於該次輸出目錄的 `_runtime_configs/`，並記錄在
+Runner 會同步設定 Person B 的 `top_k`、`candidate_k`、`min_chunks`；Person A 的 Query Generation
+逐 chunk 處理，會使用 F 中所有 chunk，不需要設定 chunk 數。實際生效的 config 會保存於該次輸出目錄的 `_runtime_configs/`，並記錄在
 `run_manifest.json`；CE/CDE pipeline 不使用此參數。`--chunk-num 5` 亦為等價寫法。
 
 Person E production config 的正常值是 `max_roi_dxitem_inputs_per_forward=500`、
@@ -206,7 +206,7 @@ CaseList ─> Person C／WSI ROI 提案 ─> [E] ─> Person D／Visual Attribut
 
 1. Person A 將原始病理報告拆成結構化診斷項目 D。
 2. Person B 依 D 從正式文獻庫檢索相關段落，產生 F。
-3. Person A 結合 D 與 F，以 learnable soft prompt 產生視覺屬性條件 G。
+3. Person A 結合 D 與 F，以逐 chunk 的條件分類器（凍結 Osler-4B + 6 類 head）產生視覺屬性條件 G。
 4. Person C 獨立讀取 WSI，以 CONCH 特徵與 vMF 分群提出候選 ROI，產生 E。
 5. Person D 對 E 的每個 ROI 執行 CONCH sliding-window 視覺屬性抽取，落盤成 J。
 6. Person D 的獨立 matching 程式只讀 J 與 G，依嚴格 Must 條件產生 H。
@@ -220,26 +220,27 @@ CaseList ─> Person C／WSI ROI 提案 ─> [E] ─> Person D／Visual Attribut
 
 ### Person A：報告解析與視覺條件生成
 
-版本：`0.10.0`
+版本：`0.11.0`
 
 Person A 有兩個入口：
 
 - `components.person_a.report_decompose`：將 CaseList 中的病理報告轉成 `D.DxPairs`。
 - `components.person_a.query_generation`：結合 D 與 Person B 的 F，產生 `G.VisualAttributeQueries`。
 
-正式 Query Generation 使用固定 revision 的 Gemma 3 1B 與 64-token Stage 2 soft prompt，模型完整放在
-單張 GPU，不使用 CPU offload。模型輸出必須是嚴格 JSON；runtime 會將結果投影到 condition-free
-canonical template：多出的節點丟棄，缺少、型別錯誤或 condition 非法的 canonical option 補為
-`Not_Mentioned`，並把所有正規化明細寫入 G provenance。若原始診斷文字產生無法解析的輸出，
-production profile 可改用已驗證的 canonical diagnosis，以同一模型、soft prompt 與 chunks 重試；
-兩次嘗試的狀態與 response hash 都會寫入 provenance，不會退回 deterministic reference backend。
+正式 Query Generation 使用凍結的 Osler-4B（固定 revision）逐一編碼每個 F chunk，並把 138 個視覺屬性
+選項一次接在 prompt 後；每個選項讀出位置的 hidden state 經訓練好的 6 類 head 判定條件。各 chunk 依
+選項取「最確定有提及」的 chunk，P(mentioned) 未達 validation 門檻者保持 `Not_Mentioned`，因此 chunk
+數不受限制，每個條件都記錄來源 chunk。支援 IC、DCIS、ADH、FEA、UDH、PB；`Normal(N)` 直接使用
+typeLevel 的 Normal 條件；`Others(O)` 等為 `unmapped`。`backend.condition_mode` 預設 `text_grounded`，
+可改為對照用的 `hybrid_zsfill`（以 Osler zero-shot readout 補齊未提及選項）。方法與評估見
+`research_main_v3/lab_25`，細節見 [Query Generation guide](components/person_a/QUERY_GENERATION_GUIDE.md)。
 
 報告解析採移植自 lab_19 的 VGHTC／CGMH 完整規則解析器，不載入或呼叫語言模型；規則與限制請見
 [Person A README](components/person_a/README.md)。
 
 ### Person B：文獻準備與檢索
 
-版本：`0.5.0`
+版本：`0.5.1`
 
 Person B 負責兩件事：
 
@@ -247,9 +248,9 @@ Person B 負責兩件事：
 - `components.person_b.knowledge_retrieval`：依 D 的診斷項目進行 dense retrieval，產生 `F.Chunks`。
 
 目前 production 使用 `reference/person_b/rag_database`、固定的 knowledge base 與 MedEmbed embedding
-model；每個有支援的診斷項目預設取 top-3 chunks，交給 Person A 的 soft-prompt 模型。現有
-soft-prompt checkpoint 原先以 3-chunk 假設交付；透過 `--chunk_num` 改用其他數量屬實驗設定，必須
-另行評估輸出品質。
+model；每個有支援的診斷項目（UDH、ADH、DCIS、FEA、IC、PB）預設取 top-3 chunks，交給 Person A
+逐 chunk 判定條件；`--chunk_num` 可改變檢索數量。PB 為集合類別，其 query 涵蓋硬化性腺病、
+乳管內乳突瘤與腺瘤。
 
 詳細資產與檢索設定請見 [Person B README](components/person_b/README.md)。
 
@@ -332,7 +333,7 @@ production 是無參數預設，會檢查各 config 是否真的是正式模式�
 | Report Decompose | `person_a/configs/report_decompose.default.json` | lab_19 deterministic rules |
 | Interest Pattern | `person_c/configs/region_proposal.json` | CONCH + vMF region proposal |
 | Knowledge Retrieval | `person_b/configs/dense.default.json` | dense retrieval |
-| Query Generation | `person_a/configs/query_generation.production.json` | learnable soft prompt、single GPU |
+| Query Generation | `person_a/configs/query_generation.production.json` | chunkwise condition classifier（Osler-4B）、single GPU |
 | Visual Filter | `person_d/configs/native.json` | CONCH sliding-window、matching enabled |
 | CLEE | `person_e/configs/native.json` | native CLEE |
 
@@ -361,8 +362,8 @@ python pipeline/run_pipeline.py \
 Production runner 期待以下 image tags：
 
 ```text
-wlw/person-a:0.10.0-lab23-production
-wlw/person-b:0.5.0-lab23-production
+wlw/person-a:0.11.0-lab25-production
+wlw/person-b:0.5.1-lab25-production
 wlw/person-c:0.1.0-lab23-production
 wlw/person-d:2.3.0-lab24-production
 wlw/person-e:1.2.0-lab24-production
@@ -371,8 +372,8 @@ wlw/person-e:1.2.0-lab24-production
 可由專案根目錄分別建立：
 
 ```bash
-docker build -f components/person_a/Dockerfile -t wlw/person-a:0.10.0-lab23-production .
-docker build -f components/person_b/Dockerfile -t wlw/person-b:0.5.0-lab23-production .
+docker build -f components/person_a/Dockerfile -t wlw/person-a:0.11.0-lab25-production .
+docker build -f components/person_b/Dockerfile -t wlw/person-b:0.5.1-lab25-production .
 docker build -f components/person_c/Dockerfile -t wlw/person-c:0.1.0-lab23-production .
 docker build -f components/person_d/Dockerfile -t wlw/person-d:2.3.0-lab24-production .
 docker build -f components/person_e/Dockerfile -t wlw/person-e:1.2.0-lab24-production .
@@ -461,7 +462,7 @@ Must matching。
 1. `run_manifest.json` 的 `profile` 是 `production`、`executor` 是 `docker`。
 2. `completed_cases` 數量與輸入案例相同，每案有七筆 execution records。
 3. D–J 的 `producer`、`case_id` 與 `reference_versions` 符合預期。
-4. G 的 backend 是 `learnable_soft_prompt` 且 `device_map_strategy=single_device`。
+4. G 的 `reference_versions.chunkwise_condition_generation` 存在，`condition_mode` 符合預期，且 `model_integrity.integrity_verified=true`。
 5. J 的 `models_loaded=true`，且 H 記錄 `strict_must_true_and_must_false` matching policy。
 6. I 的 `execution_statuses`、evaluated／selected／skipped 計數與 ROI `selection_history` 一致。
 

@@ -6,7 +6,7 @@ Person A's query generation).
 
 | | |
 |---|---|
-| Component version | `0.5.0` (`person-b/knowledge-retrieval:0.5.0`, `person-b/literature-preparation:0.2.0`) |
+| Component version | `0.5.1` (`person-b/knowledge-retrieval:0.5.1`, `person-b/literature-preparation:0.2.0`) |
 | Contracts | `A.Literature@2.0`, `D.DxPairs@2.0` (input), `F.Chunks@2.0` |
 | Retrieval method | pure **dense** (`retrieval_mode: dense`); exact cosine search over L2-normalised vectors in a NumPy matrix. No sparse/hybrid part, so `sparse_score`/`sparse_rank` are `null` and `hybrid_weights` is `{dense: 1.0, sparse: 0.0}` |
 | Index unit | one section = one document, text `Disease: <disease>\nSection: <section title>\nContent: <text>` (the layout of the `0401_RAG_3` experiments). Empty and literal `"None"` sections are kept in A but not indexed |
@@ -112,27 +112,26 @@ Retrieval parameters (all in config, none hard-coded): `retrieval.dx_items` (onl
 
 - The query is chosen by the canonical `DxResultCls` (`Usual Ductal Hyperplasia(UDH)`,
   `Atypical Ductal Hyperplasia(ADH)`, `Ductal Carcinoma in Situ(DCIS)`,
-  `Flat Epithelial Atypia(FEA)`, or `Invasive Carcinoma(IC)`), not by the report text.
-  Classes without a configured query, including `Normal(N)`,
-  `Pathological Benign(PB)`, and `Others(O)` (and cases without a
-  Histologic_Type), get no chunks; Person A marks them
-  unmapped and does not read F for them.
+  `Flat Epithelial Atypia(FEA)`, `Invasive Carcinoma(IC)`, or `Pathological Benign(PB)`), not by
+  the report text. PB is a group class; its query (added in 0.5.1) names sclerosing adenosis,
+  intraductal papilloma, and adenomas. Classes without a configured query, `Normal(N)` and
+  `Others(O)` (and cases without a Histologic_Type), get no chunks; Person A uses the typeLevel
+  default for `Normal(N)` and marks `Others(O)` unmapped.
 - Chunks are ordered best first and `retrieval_rank` is 1..`top_k`; ties keep corpus order.
-- Person A reads **exactly three** chunks per mapped Histologic_Type in F order by default, so
-  `top_k` is 3 and fewer than `min_chunks` is an error, never padding. The pipeline's
-  `--chunk_num` option changes all retrieval/generation counts together; non-default counts are
-  experimental.
+- `top_k` is 3 by default and fewer than `min_chunks` is an error, never padding. Person A
+  encodes every chunk independently, so the pipeline's `--chunk_num` option only changes the
+  retrieval counts.
 - `relevance_score` is the cosine clipped to 0..1; `dense_score` is the raw cosine.
 - `indexed_token_count` is the number of tokens actually embedded (capped at `max_tokens`).
 
 ## Docker
 
 ```bash
-docker build --no-cache -f components/person_b/Dockerfile -t wlw/person-b:0.5.0 .
+docker build --no-cache -f components/person_b/Dockerfile -t wlw/person-b:0.5.1-lab25-production .
 
 docker run --rm --gpus all \
   -v "<host>/reference:/reference:ro" -v "<host>/run:/run" \
-  wlw/person-b:0.5.0 \
+  wlw/person-b:0.5.1-lab25-production \
   --input /run/input/pipeline/A_literature.json \
   --input /run/output/work/D_dx_pairs.json \
   --output /run/output/work/F_chunks.json \
@@ -146,7 +145,7 @@ Run Person B's own tests inside the image (they need no model, index or corpus; 
 only `tests/test_dense_retrieval.py` and `tests/test_person_b_examples.py`):
 
 ```bash
-docker run --rm --entrypoint python wlw/person-b:0.5.0 \
+docker run --rm --entrypoint python wlw/person-b:0.5.1-lab25-production \
   -m unittest tests.test_dense_retrieval tests.test_person_b_examples -v
 ```
 
@@ -177,8 +176,9 @@ ranks and `dense_score` to 6 decimals; the whole run, including model digest che
   embedded (measured with this model's tokenizer). `indexed_token_count` shows it per chunk.
 - **Section choice is not restricted.** The selected chunks are the closest sections of any kind,
   so they can include sections with no visual description (for example Localization). Whether
-  retrieval should be limited to Histopathology/Cytology/Essential criteria depends on what Person
-  A's soft prompt was trained on and is undecided.
+  retrieval should be limited to Histopathology/Cytology/Essential criteria is undecided; Person A's
+  chunkwise classifier was trained on sections of every kind and leaves options a chunk does not
+  describe as Not_Mentioned.
 - **Neighbouring diseases:** in a 5-query top-5 check with this model, 23 of the 25 chunks that Person A
   reads came from the queried disease. DCIS got 3 of 5: its query also retrieves
   "Carcinoma in situ" and "Papillary ductal carcinoma in situ". This is a small, unlabelled check,

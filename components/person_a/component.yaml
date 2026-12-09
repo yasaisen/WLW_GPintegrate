@@ -1,17 +1,17 @@
 name: person_a_report_and_query
 owner: person_A
-version: 0.10.0
+version: 0.11.0
 inputs: [CaseListInput@1.0, D.DxPairs@2.0, F.Chunks@2.0]
 outputs: [D.DxPairs@2.0, G.VisualAttributeQueries@2.0]
 runtime:
   python: "3.11"
   cpu: 2
   memory_gb: 16
-  memory_note: Planning budget including up to 12GiB Gemma CPU offload plus overhead; not a certified minimum.
+  memory_note: Planning budget; the frozen Osler-4B backbone is loaded on GPU in bfloat16.
   gpu: true
   gpu_count: 1
-  gpu_vram_gb: 4
-  gpu_vram_note: Existing low-memory placement profile; minimum hardware requirements remain unverified.
+  gpu_vram_gb: 12
+  gpu_vram_note: Measured peak 11.2GB on an RTX 4090 (Osler-4B bf16 + one ~12k-token chunk forward with 138 readout questions); chunks are encoded one at a time, so the peak does not grow with chunk count.
   cuda: "12.4"
   torch: "2.6.0+cu124"
   transformers: "5.16.1"
@@ -19,11 +19,14 @@ runtime:
   external_model_reference_required: true
   local_files_only: true
   model_integrity: fixed-tree-manifest-before-load
-  query_generation_model_id: google/gemma-3-1b-it
-  query_generation_model_revision: dcc83ea841ab6100d6b47a070329e1ba4cf78752
-  query_generation_model_mount: /reference/person_a/checkpoint/gemma-3-1b-it
-  query_generation_checkpoint_mount: /reference/person_a/checkpoint/soft_prompt_stage2_64SP_50epoch_chunk_option_conditions_retrieval_mixed_best.pt
+  query_generation_backend: chunkwise_condition_classifier
+  query_generation_condition_mode_default: text_grounded
+  query_generation_model_id: abhinand/Osler-4B
+  query_generation_model_revision: d084b5cae41858251933eaad2f3db50bda2b2b40
+  query_generation_model_mount: /reference/person_a/checkpoint/Osler-4B
+  query_generation_head_mount: /reference/person_a/checkpoint/chunkwise_condition_head
   query_generation_template_mount: /reference/person_a/template_ref/visual_attribute_template_v1.2.1.json
+  query_generation_normal_default_mount: /reference/person_a/template_ref/normal_typeLevel_default.json
 entrypoints:
   - python -m components.person_a.report_decompose
   - python -m components.person_a.query_generation

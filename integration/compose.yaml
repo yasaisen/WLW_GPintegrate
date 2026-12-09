@@ -13,7 +13,7 @@ x-common: &common
 services:
   report-decompose:
     <<: *common
-    image: wlw/person-a:0.10.0-lab23-production
+    image: wlw/person-a:0.11.0-lab25-production
     build:
       context: ..
       dockerfile: components/person_a/Dockerfile
@@ -42,7 +42,7 @@ services:
 
   knowledge-retrieval:
     <<: *common
-    image: wlw/person-b:0.5.0-lab23-production
+    image: wlw/person-b:0.5.1-lab25-production
     gpus: all
     build:
       context: ..
@@ -62,7 +62,7 @@ services:
 
   query-generation:
     <<: *common
-    image: wlw/person-a:0.10.0-lab23-production
+    image: wlw/person-a:0.11.0-lab25-production
     gpus: all
     build:
       context: ..

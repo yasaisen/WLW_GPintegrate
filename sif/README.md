@@ -15,8 +15,8 @@ wlw-hpc/
 ├── WLW_GPintegrate/
 │   ├── pipeline/run_pipeline_SIF.py
 │   └── sif/
-│       ├── wlw-person-a_0.10.0.sif
-│       ├── wlw-person-b_0.5.0.sif
+│       ├── wlw-person-a_0.11.0.sif
+│       ├── wlw-person-b_0.5.1.sif
 │       ├── wlw-person-c_0.5.0.sif
 │       ├── wlw-person-d_2.3.0.sif
 │       └── wlw-person-e_1.2.0.sif
@@ -75,7 +75,7 @@ ssh <user>@nano4.nchc.org.tw \
 Do not place Hugging Face tokens, passwords, WHO subscription credentials, or
 patient data in the SIF directory. In particular:
 
-- Person A expects the pinned Gemma tree, soft prompt, and templates under
+- Person A expects the pinned Osler-4B tree, the chunkwise condition head, and templates under
   `reference/person_a/`.
 - Person B expects the MedEmbed tree, knowledge-base index, and restricted WHO
   corpus snapshot under `reference/person_b/`.
@@ -156,7 +156,7 @@ If `A_literature.json` has not been prepared yet, create it once with Person B:
 singularity exec --cleanenv --no-home \
   --bind "$(realpath ../reference):/reference:ro" \
   --bind "$(realpath ../run):/run:rw" \
-  sif/wlw-person-b_0.5.0.sif \
+  sif/wlw-person-b_0.5.1.sif \
   python -m components.person_b.prepare_literature \
     --source /reference/person_b/rag_database \
     --output /run/input/pipeline/A_literature.json \

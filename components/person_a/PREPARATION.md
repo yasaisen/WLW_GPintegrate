@@ -191,7 +191,7 @@ report decomposition。
 
 ```text
 WLW_GPintegrate/components/person_a/       # 程式、Dockerfile、requirements、文件、非敏感 config
-reference/person_a/checkpoint/             # Query Generation 的 Gemma 與 soft prompt
+reference/person_a/checkpoint/             # Query Generation 的 Osler-4B 與 condition head
 reference/person_a/template_ref/           # 診斷候選、mapping、vocabulary 等外部參考
 run/input/                                 # CaseList、D、F
 run/output/                                # D、G、暫存與測試產物
@@ -202,7 +202,8 @@ run/output/                                # D、G、暫存與測試產物
 - 模型、reference table、院端資料與 credential 不得進 Git 或 image。
 - 外部資產須在 `external-assets.yaml` 列出名稱、revision、SHA-256、授權與預期 mount path。
 - 正式 config 使用 `asset_integrity: enforce`；路徑未宣告或 SHA-256 不符時必須停止。
-- Query Generation 的正式模型路徑固定為 `checkpoint/gemma-3-1b-it/`；
+- Query Generation 的正式模型路徑固定為 `checkpoint/Osler-4B/`，condition head 在
+  `checkpoint/chunkwise_condition_head/`；
   來源 ID、revision、預期 mount path 與可信 tree manifest 記錄在 `external-assets.yaml`。
   Report Decompose 為純規則算法，不載入模型。
 - 模型載入前必須核對固定 manifest 的 SHA、model ID／revision、完整檔案清單、size、SHA-256；
@@ -210,10 +211,8 @@ run/output/                                # D、G、暫存與測試產物
 - 模型使用 `from_pretrained(model_path, local_files_only=True)`；本地推論不要求 HF token，
   也不下載或回退線上 ID。`record_only` 不會停用模型完整性驗證。
 - G 的 `reference_versions` 保存實際模型驗證結果；D 保存規則算法與 candidate provenance。
-  使用 `validate_local_delivery.ps1` 完成新版 Docker／離線／模型驗收，
-  以產生的 `acceptance-summary.json` 與實測報告為準。準備步驟見 `LOCAL_MODELS.md`。
-- RAM 規劃 16 GB（Gemma CPU offload 可用至 12 GiB，另留 overhead），不是已驗證最低需求；
-  4 GB VRAM 也不是 Query Generation 的已認證最低規格。
+  準備步驟見 `LOCAL_MODELS.md`。
+- Query Generation 需要一張 GPU；RTX 4090 實測峰值 11.2 GB。
 - runtime 只寫入 sibling `run/`；不得在 component 或 `reference/` 下產生 cache。
 
 ## 4. Unified CLI

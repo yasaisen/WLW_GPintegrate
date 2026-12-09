@@ -365,13 +365,13 @@ class ContractExamplePipelineTest(unittest.TestCase):
             ["python", "-m", "components.person_a.query_generation"],
             output=(
                 "Traceback\n"
-                "components.person_a.learnable_query_generator."
-                "LearnableQueryGenerationError: schema drift\n"
+                "components.person_a.chunkwise_condition_generator."
+                "ChunkwiseConditionGenerationError: marker mismatch\n"
             ),
         )
 
         self.assertEqual(
-            ("LearnableQueryGenerationError", "schema drift"),
+            ("ChunkwiseConditionGenerationError", "marker mismatch"),
             run_pipeline._skippable_case_error("query_generation", error),
         )
         self.assertIsNone(
@@ -398,7 +398,7 @@ class ContractExamplePipelineTest(unittest.TestCase):
             run_pipeline._skippable_case_error("interest_pattern", error)
         )
 
-    def test_pipeline_skips_learnable_error_and_continues_next_case(self) -> None:
+    def test_pipeline_skips_generation_error_and_continues_next_case(self) -> None:
         source = json.loads(FIXTURE.read_text(encoding="utf-8"))
         second_case = json.loads(json.dumps(source["case_list"][0]))
         second_case["sample_idx"] = 1
@@ -425,8 +425,8 @@ class ContractExamplePipelineTest(unittest.TestCase):
                         1,
                         ["python", "-m", "components.person_a.query_generation"],
                         output=(
-                            "components.person_a.learnable_query_generator."
-                            "LearnableQueryGenerationError: schema drift\n"
+                            "components.person_a.chunkwise_condition_generator."
+                            "ChunkwiseConditionGenerationError: marker mismatch\n"
                         ),
                     )
                 return {"stage": stage, "elapsed_seconds": 0.01}
@@ -479,18 +479,15 @@ class ContractExamplePipelineTest(unittest.TestCase):
 
         self.assertEqual("dense", documents["knowledge_retrieval"]["mode"])
         self.assertEqual(
-            "learnable_soft_prompt",
+            "chunkwise_condition_classifier",
             documents["query_generation"]["backend"]["mode"],
         )
         self.assertEqual(
-            "single_device",
-            documents["query_generation"]["backend"]["device_map_strategy"],
+            "text_grounded",
+            documents["query_generation"]["backend"]["condition_mode"],
         )
-        self.assertIs(
-            True,
-            documents["query_generation"]["backend"][
-                "retry_with_canonical_dx"
-            ],
+        self.assertNotIn(
+            "required_chunk_count", documents["query_generation"]["backend"]
         )
         self.assertEqual(
             3,
@@ -504,12 +501,12 @@ class ContractExamplePipelineTest(unittest.TestCase):
         self.assertIs(True, documents["visual_filter"]["matching"]["enable"])
         self.assertEqual("native", documents["clee"]["backend"]["mode"])
 
-    def test_production_profile_rejects_retrieval_query_chunk_count_drift(self) -> None:
+    def test_production_profile_rejects_retrieval_chunk_count_drift(self) -> None:
         documents = {
             stage: json.loads(path.read_text(encoding="utf-8"))
             for stage, path in run_pipeline.PROFILES["production"].items()
         }
-        documents["query_generation"]["backend"]["required_chunk_count"] = 5
+        documents["knowledge_retrieval"]["retrieval"]["min_chunks"] = 5
 
         with self.assertRaisesRegex(ValueError, "chunk counts must match"):
             run_pipeline._validate_production_chunk_counts(documents)
@@ -521,9 +518,6 @@ class ContractExamplePipelineTest(unittest.TestCase):
                 candidate_k=value,
                 min_chunks=value,
             )
-            invalid["query_generation"]["backend"][
-                "required_chunk_count"
-            ] = value
             with self.subTest(value=value), self.assertRaisesRegex(
                 ValueError,
                 "must be positive",

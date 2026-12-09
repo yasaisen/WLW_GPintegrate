@@ -1,6 +1,6 @@
 name: person_b_literature_and_retrieval
 owner: person_B
-version: 0.5.0
+version: 0.5.1
 inputs: [A.Literature@2.0, D.DxPairs@2.0]
 outputs: [A.Literature@2.0, F.Chunks@2.0]
 runtime:

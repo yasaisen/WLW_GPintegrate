@@ -72,11 +72,7 @@ def _load_profile_configs(profile: str) -> tuple[dict[str, Path], dict[str, dict
             invalid.append("report_decompose")
         if knowledge_retrieval.get("mode") != "dense":
             invalid.append("knowledge_retrieval")
-        if (
-            query_backend.get("mode") != "learnable_soft_prompt"
-            or query_backend.get("device_map_strategy") != "single_device"
-            or query_backend.get("retry_with_canonical_dx") is not True
-        ):
+        if query_backend.get("mode") != "chunkwise_condition_classifier":
             invalid.append("query_generation")
         if invalid:
             raise ValueError(
@@ -109,11 +105,11 @@ def _materialize_text_case(
 
 
 def _generation_model_output_present(g_path: Path) -> bool:
-    """Return whether G contains provenance from learned model generation."""
+    """Return whether G contains provenance from chunkwise condition generation."""
 
     artifact = json.loads(g_path.read_text(encoding="utf-8"))
     reference_versions = artifact["payload"].get("reference_versions", {})
-    return "learnable_query_generation" in reference_versions
+    return "chunkwise_condition_generation" in reference_versions
 
 
 def main() -> None:
@@ -170,8 +166,8 @@ def main() -> None:
         dest="chunk_num",
         type=full_pipeline._positive_chunk_num,
         help=(
-            "override the shared Person B retrieval and Person A generation "
-            "chunk count; default: read the production configs"
+            "override the Person B retrieval chunk count (Person A generation "
+            "uses every retrieved chunk); default: read the production configs"
         ),
     )
     parser.add_argument(

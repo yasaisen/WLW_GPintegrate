@@ -24,7 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from components.person_a.reference_data import load_histologic_mapping
 from components.person_d.mapping import load_acceptance
 from contracts.histologic_type import require_canonical_histologic_type
 from contracts.metadata import single_case
@@ -60,9 +59,6 @@ PROFILES = {
     for profile in full_pipeline.PROFILES
 }
 
-HISTOLOGIC_MAPPING_PATH = (
-    "../reference/person_a/template_ref/Histologic_Type_mappingTable.json"
-)
 STATIC_QUERY_PRODUCER = "pipeline/static-type-level-query-adapter:1.0.0"
 CONDITION_LABELS = {
     "Must_True",
@@ -301,19 +297,12 @@ def load_static_criteria(
 def _mapped_static_result(
     dx_result: object,
     criteria_by_result: Mapping[str, Mapping[str, Any]],
-    histologic_mapping: Mapping[str, Mapping[str, Any]],
 ) -> str | None:
+    """Canonical DxResultCls values index the type-level criteria directly."""
+
     if not isinstance(dx_result, str) or not dx_result:
         return None
-    if dx_result in criteria_by_result:
-        return dx_result
-    mapping_entry = histologic_mapping.get(dx_result)
-    if not isinstance(mapping_entry, Mapping):
-        return None
-    mapped = mapping_entry.get("DxResult")
-    if not isinstance(mapped, str) or mapped not in criteria_by_result:
-        return None
-    return mapped
+    return dx_result if dx_result in criteria_by_result else None
 
 
 def build_static_query_artifact(
@@ -321,8 +310,6 @@ def build_static_query_artifact(
     *,
     criteria_by_result: Mapping[str, Mapping[str, Any]],
     criteria_provenance: Mapping[str, Any],
-    histologic_mapping: Mapping[str, Mapping[str, Any]],
-    mapping_provenance: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Build G from D using fixed criteria and no literature/model generation."""
 
@@ -345,11 +332,7 @@ def build_static_query_artifact(
         if DxItem != "Histologic_Type":
             continue
         source_result = source_records[DxItem].get("DxResultCls")
-        mapped_result = _mapped_static_result(
-            source_result,
-            criteria_by_result,
-            histologic_mapping,
-        )
+        mapped_result = _mapped_static_result(source_result, criteria_by_result)
         criterion = (
             deepcopy(dict(criteria_by_result[mapped_result]))
             if mapped_result is not None
@@ -395,7 +378,6 @@ def build_static_query_artifact(
             **deepcopy(dict(criteria_provenance)),
             "condition_free": False,
         },
-        "histologic_type_mapping": deepcopy(dict(mapping_provenance)),
         "static_type_level_query_adapter": {
             "producer": STATIC_QUERY_PRODUCER,
             "literature_retrieval_used": False,
@@ -573,10 +555,6 @@ def main() -> None:
     )
     criteria_by_result, criteria_provenance = load_static_criteria(
         args.visualattr_condition_path
-    )
-    histologic_mapping, mapping_provenance = load_histologic_mapping(
-        HISTOLOGIC_MAPPING_PATH,
-        integrity_mode="enforce",
     )
 
     case_list_path = resolve_run_path(args.case_list)
@@ -819,8 +797,6 @@ def main() -> None:
                 _read_artifact(d_path, "D.DxPairs"),
                 criteria_by_result=criteria_by_result,
                 criteria_provenance=criteria_provenance,
-                histologic_mapping=histologic_mapping,
-                mapping_provenance=mapping_provenance,
             )
             write_artifact(g_artifact, g_path, "G.VisualAttributeQueries")
             adapter_record = {

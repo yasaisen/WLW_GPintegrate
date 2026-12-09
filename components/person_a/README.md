@@ -1,6 +1,6 @@
 # Person A: Report Decompose and Query Generation
 
-Component version: `0.10.0`
+Component version: `0.11.0`
 
 ## Interfaces
 
@@ -28,33 +28,46 @@ command-line order.
   `Invasive Carcinoma(IC)`, or `Others(O)`; keep other diagnostic items as
   free text.
 - Preserve case, block, stain, WSI identity, and WSI filepath in D.
-- Generate G from D and Person B's F chunks using Gemma plus the mounted
-  soft-prompt checkpoint. The inference template contains no subtype conditions;
-  every G condition is supplied by model generation.
+- Generate G from D and Person B's F chunks with the chunkwise condition
+  classifier: every chunk is encoded independently by the frozen Osler-4B
+  backbone with all 138 template options appended, and a thin trained head
+  predicts one of six conditions per option. Chunks are merged per option by
+  the chunk most confident that the option is mentioned, so any number of
+  chunks works. The inference template contains no subtype conditions.
+- Supported classes (head `supported_classes`): IC, DCIS, ADH, FEA, UDH, PB.
+  `Normal(N)` copies the typeLevel Normal entry (the single condition reference
+  used at inference); other classes such as `Others(O)` are `unmapped`.
+- `backend.condition_mode`: `text_grounded` (default; options no chunk mentions
+  stay `Not_Mentioned`, every condition records its source chunk) or
+  `hybrid_zsfill` (control; `Not_Mentioned` options filled from Osler's
+  zero-shot readout, marked `condition_source = "osler_zeroshot_readout"`).
+  See [QUERY_GENERATION_GUIDE.md](QUERY_GENERATION_GUIDE.md).
 
 ## Runtime and external assets
 
 - Python 3.11
 - PyTorch 2.6.0 with CUDA 12.4
-- Transformers 5.16.1 and Accelerate 1.14.0
-- Report Decompose is CPU-only; an NVIDIA GPU is required by the learnable
-  Query Generation backend.
+- Transformers 5.16.1
+- Report Decompose is CPU-only; Query Generation requires an NVIDIA GPU
+  (measured peak 11.2 GB on an RTX 4090).
 
 External files are not committed or copied into the image:
 
 ```text
 reference/person_a/
 ├── checkpoint/
-│   ├── gemma-3-1b-it/                 # complete materialized model directory
-│   └── soft_prompt_stage2_64SP_50epoch_chunk_option_conditions_retrieval_mixed_best.pt
+│   ├── Osler-4B/                      # complete materialized model directory (frozen backbone)
+│   └── chunkwise_condition_head/
+│       ├── head.safetensors           # 3 seed heads, ensembled by mean softmax
+│       └── head_config.json           # option/condition order, mention threshold, supported classes
 └── template_ref/
     ├── DxStructuredCandidates_integrated.json
-    ├── Histologic_Type_mappingTable.json
-    ├── visual_attribute_template_v1.2.1.json
-    └── query_generation_smoke_evidence.json
+    ├── Histologic_Type_mappingTable.json   # report-parser mapping only
+    ├── normal_typeLevel_default.json       # Normal(N) typeLevel entry only
+    └── visual_attribute_template_v1.2.1.json
 ```
 
-`external-assets.yaml` declares five fixed single-file assets and the Query
+`external-assets.yaml` declares six fixed single-file assets and the Query
 Generation model tree. Model metadata is versioned with the code; weights remain
 external. The Query Generation loader verifies the fixed model tree before
 calling `from_pretrained(local_path, local_files_only=True)`.
@@ -71,17 +84,10 @@ Expected manifests are read afresh; runtime never regenerates its baseline.
 D records the rule algorithm and candidate reference; model-invoked G records
 verified identity, revision, manifest SHA and tree SHA.
 
-The trusted Gemma manifest is versioned in `model-manifests/`. Deployments must
-materialize the authorized pinned Gemma directory before Query Generation.
+The trusted Osler-4B manifest is versioned in `model-manifests/`. Deployments
+must materialize the pinned Osler-4B directory before Query Generation.
 Missing files fail closed; Report Decompose and public examples remain model-free.
-See [LOCAL_MODELS.md](LOCAL_MODELS.md) for preparation, source attestation, and
-`validate_local_delivery.ps1` for reproducible clean-build/offline acceptance.
-
-The checked-in learnable profile caps GPU placement at `1200MiB` and allows
-`12GiB` CPU offload. Plan at least 16 GB host RAM including overhead; this is a
-planning budget, not a measured minimum. The 4 GB GPU placement profile is not
-a certified minimum for Query Generation. GPU inference is required by the
-learnable Query Generation config; Report Decompose does not require a GPU.
+See [LOCAL_MODELS.md](LOCAL_MODELS.md) for preparation and source attestation.
 
 ## CLI
 
@@ -115,15 +121,13 @@ python -m components.person_a.query_generation \
   --input ../run/output/work/D_dx_pairs.json \
   --input ../run/output/work/F_chunks.json \
   --output ../run/output/work/G_queries.json \
-  --config components/person_a/configs/query_generation.learnable.json
+  --config components/person_a/configs/query_generation.production.json
 ```
 
-There is no condition-reference backend or fallback. Schema differences are
-normalized against the condition-free template: unexpected nodes are dropped,
-and missing, wrong-type, or illegal canonical conditions become
-`Not_Mentioned`, with the repairs recorded in G provenance. Missing model
-assets, unparseable generation, or unavailable GPU execution still fails
-closed instead of substituting pre-authored diagnostic conditions.
+There is no condition-reference fallback for supported classes: missing model
+assets, a head/template option mismatch, or unavailable GPU execution fails
+closed. A supported class whose DxPair has no F chunks gets all options
+`Not_Mentioned` (`condition_source = "no_chunks"`).
 
 ## Docker
 
@@ -132,7 +136,7 @@ Build from the repository root:
 ```bash
 docker build \
   -f components/person_a/Dockerfile \
-  -t wlw/person-a:0.10.0 .
+  -t wlw/person-a:0.11.0-lab25-production .
 ```
 
 The default image entrypoint is `report_decompose`:
@@ -141,7 +145,7 @@ The default image entrypoint is `report_decompose`:
 docker run --rm --network none \
   -v "$(pwd)/../reference:/reference:ro" \
   -v "$(pwd)/../run:/run" \
-  wlw/person-a:0.10.0 \
+  wlw/person-a:0.11.0-lab25-production \
   --input /run/input/pipeline/case-001.json \
   --output /run/output/work/D_dx_pairs.json \
   --config /app/components/person_a/configs/report_decompose.default.json

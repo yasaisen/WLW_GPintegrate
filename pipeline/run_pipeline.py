@@ -75,7 +75,7 @@ COMPONENTS = {
     "report_decompose": {
         "module": "components.person_a.report_decompose",
         "image_env": "WLW_IMAGE_PERSON_A",
-        "image": "wlw/person-a:0.10.0-lab23-production",
+        "image": "wlw/person-a:0.11.0-lab25-production",
         "gpu": False,
     },
     "interest_pattern": {
@@ -87,13 +87,13 @@ COMPONENTS = {
     "knowledge_retrieval": {
         "module": "components.person_b.knowledge_retrieval",
         "image_env": "WLW_IMAGE_PERSON_B",
-        "image": "wlw/person-b:0.5.0-lab23-production",
+        "image": "wlw/person-b:0.5.1-lab25-production",
         "gpu": True,
     },
     "query_generation": {
         "module": "components.person_a.query_generation",
         "image_env": "WLW_IMAGE_PERSON_A",
-        "image": "wlw/person-a:0.10.0-lab23-production",
+        "image": "wlw/person-a:0.11.0-lab25-production",
         "gpu": True,
     },
     "visual_attribute_extraction": {
@@ -126,7 +126,7 @@ SKIPPABLE_CASE_ERROR_MARKERS = {
         ("torch.cuda.OutOfMemoryError:", "torch.cuda.OutOfMemoryError"),
     ),
     "query_generation": (
-        ("LearnableQueryGenerationError:", "LearnableQueryGenerationError"),
+        ("ChunkwiseConditionGenerationError:", "ChunkwiseConditionGenerationError"),
     ),
 }
 
@@ -233,27 +233,29 @@ def _container_config_path(path: Path) -> str:
 
 
 def _validate_production_chunk_counts(documents: dict[str, dict]) -> int:
-    """Return the shared retrieval/generation count, rejecting configuration drift."""
+    """Return the retrieval chunk count, rejecting configuration drift.
+
+    Query generation is chunkwise and consumes however many chunks F carries, so
+    only the retrieval settings must agree.
+    """
 
     retrieval = documents["knowledge_retrieval"]["retrieval"]
-    query_backend = documents["query_generation"]["backend"]
     chunk_counts = {
         "retrieval.top_k": int(retrieval["top_k"]),
         "retrieval.candidate_k": int(retrieval["candidate_k"]),
         "retrieval.min_chunks": int(retrieval["min_chunks"]),
-        "backend.required_chunk_count": int(query_backend["required_chunk_count"]),
     }
     if len(set(chunk_counts.values())) != 1:
         rendered = ", ".join(
             f"{name}={value}" for name, value in chunk_counts.items()
         )
         raise ValueError(
-            "Production retrieval/query chunk counts must match: " + rendered
+            "Production retrieval chunk counts must match: " + rendered
         )
     chunk_num = next(iter(chunk_counts.values()))
     if chunk_num < 1:
         raise ValueError(
-            f"Production retrieval/query chunk count must be positive: {chunk_num}"
+            f"Production retrieval chunk count must be positive: {chunk_num}"
         )
     return chunk_num
 
@@ -516,9 +518,6 @@ def _prepare_chunk_runtime_configs(
     retrieval["top_k"] = effective_chunk_num
     retrieval["candidate_k"] = effective_chunk_num
     retrieval["min_chunks"] = effective_chunk_num
-    documents["query_generation"]["backend"][
-        "required_chunk_count"
-    ] = effective_chunk_num
     _validate_production_chunk_counts(documents)
 
     runtime_directory = resolve_run_path(artifacts / "_runtime_configs")
@@ -559,15 +558,7 @@ def _load_profile_configs(profile: str) -> dict[str, Path]:
             "knowledge_retrieval": documents["knowledge_retrieval"].get("mode") == "dense",
             "query_generation": (
                 documents["query_generation"].get("backend", {}).get("mode")
-                == "learnable_soft_prompt"
-                and documents["query_generation"].get("backend", {}).get(
-                    "device_map_strategy"
-                )
-                == "single_device"
-                and documents["query_generation"].get("backend", {}).get(
-                    "retry_with_canonical_dx"
-                )
-                is True
+                == "chunkwise_condition_classifier"
             ),
             "interest_pattern": documents["interest_pattern"].get("mode") == "region_proposal",
             "visual_attribute_extraction": (
@@ -1445,8 +1436,8 @@ def main(*, default_executor: str | None = None) -> None:
         dest="chunk_num",
         type=_positive_chunk_num,
         help=(
-            "override the shared Person B retrieval and Person A generation "
-            "chunk count; default: read the production configs"
+            "override the Person B retrieval chunk count (Person A generation "
+            "uses every retrieved chunk); default: read the production configs"
         ),
     )
     parser.add_argument(

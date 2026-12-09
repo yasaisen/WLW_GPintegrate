@@ -7,33 +7,41 @@ assets:
     license: internal-research-use
     expected_mount_path: /reference/person_a/template_ref/DxStructuredCandidates_integrated.json
   - name: histologic-type-mapping
-    revision: canonical-inference-and-report-mapping-2026-12
-    sha256: f338d2296e29cc0dbf0736acb85401aa36dba1c9555e975e011403d493e3a815
+    revision: report-mapping-only-2026-12-lab25
+    sha256: 72d22316c35f410aa95c06eb79ddd537fc06a5404827ea23728028db6f371507
     license: internal-research-use
     expected_mount_path: /reference/person_a/template_ref/Histologic_Type_mappingTable.json
+    note: Report-parser class mapping only. The former identity Histologic_Type_mappingTable section was removed; supported query classes now come from the chunkwise head config.
   - name: visual-attribute-template
     revision: inference-schema-1.2.1-2026-11
     sha256: bd9517d2d7a13f9f1eedba2da762960e3eb253a467666c61f0d4908b17744284
     license: internal-research-use
     expected_mount_path: /reference/person_a/template_ref/visual_attribute_template_v1.2.1.json
     note: Condition-free inference schema; subtype conditions are generated at runtime.
-  - name: query-generation-smoke-evidence
-    revision: condition-free-adh-five-chunk-smoke-2026-12
-    sha256: 0453b1cf1e3386e71123d97ba917851f778109d61ec925dceae20dcdf1627093
+  - name: normal-typelevel-default
+    revision: typeLevel-2603241656-normal-only
+    sha256: 2391c96903b5cbffbddb5a2fb23863001e7ccadd09ccebc76548fbc2cd3dca60
     license: internal-research-use
-    expected_mount_path: /reference/person_a/template_ref/query_generation_smoke_evidence.json
-  - name: learnable-query-soft-prompt
-    revision: inference-only-metadata-v2
-    sha256: ba2583cbb9d336171cd6afe1c79c25997bb4a7958b5e00f3e167b271f09c0ef7
+    expected_mount_path: /reference/person_a/template_ref/normal_typeLevel_default.json
+    note: Only the Normal(N) entry of the typeLevel reference; Normal(N) has no literature retrieval. The single condition reference used at inference (lab_25 decision).
+  - name: chunkwise-condition-head-config
+    revision: lab25-osler-last-neg-v1
+    sha256: 075eb3ceaa5b2dc9daaf1dcc9a764047afbc107e8d0fad77f8e560a51040b329
     license: internal-research-use
-    expected_mount_path: /reference/person_a/checkpoint/soft_prompt_stage2_64SP_50epoch_chunk_option_conditions_retrieval_mixed_best.pt
-    note: Gemma 3 1B, soft prompt shape 64x1152; inference metadata references only the condition-free template.
-  - name: gemma-query-generator
-    revision: dcc83ea841ab6100d6b47a070329e1ba4cf78752
+    expected_mount_path: /reference/person_a/checkpoint/chunkwise_condition_head/head_config.json
+    note: Option/condition order, validation-tuned mention threshold, supported classes, training provenance.
+  - name: chunkwise-condition-head-weights
+    revision: lab25-osler-last-neg-v1
+    sha256: afa1c56dbb6308ab55341e6cec1ce1b06297b1b9c85c6ab1e8aa2de7c75e76e0
+    license: internal-research-use
+    expected_mount_path: /reference/person_a/checkpoint/chunkwise_condition_head/head.safetensors
+    note: Three seed heads (LayerNorm + Linear 2560->256 + option embedding + Linear 256->6), ensembled by mean softmax.
+  - name: osler-condition-backbone
+    revision: d084b5cae41858251933eaad2f3db50bda2b2b40
     sha256: null
-    license: gemma
-    source: huggingface:google/gemma-3-1b-it
-    expected_mount_path: /reference/person_a/checkpoint/gemma-3-1b-it
-    tree_manifest: model-manifests/gemma-3-1b-it-dcc83ea.snapshot.json
-    tree_manifest_sha256: 0925391b778e16eed1025e8c8581905f4c51a62022e49337aef4dcad2056d0b0
-    note: Seven materialized files from the pinned handoff snapshot; metadata only is versioned here. Model weights remain external.
+    license: apache-2.0
+    source: huggingface:abhinand/Osler-4B
+    expected_mount_path: /reference/person_a/checkpoint/Osler-4B
+    tree_manifest: model-manifests/Osler-4B-d084b5c.snapshot.json
+    tree_manifest_sha256: 28de6f86da7bab44d0207f9ed1594d875dee14e497268e57102a04651b639bee
+    note: Frozen backbone (Qwen3.5-4B architecture), noncausal readout. Weights remain external.

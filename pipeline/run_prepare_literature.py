@@ -22,7 +22,7 @@ PROFILES = {
     "production": {
         "config": ROOT / "components/person_b/configs/prepare_literature.rag_database.json",
         "source": REFERENCE_ROOT / "person_b/rag_database",
-        "image": "wlw/person-b:0.5.0-lab23-production",
+        "image": "wlw/person-b:0.5.1-lab25-production",
     },
     "example": {
         "config": ROOT / "components/person_b/configs/example.json",

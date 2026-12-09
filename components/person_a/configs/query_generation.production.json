@@ -1,20 +1,16 @@
 {
-  "component_version": "person-a/query-generation:0.10.0",
+  "component_version": "person-a/query-generation:0.11.0",
   "asset_integrity": "enforce",
-  "histologic_mapping_path": "../reference/person_a/template_ref/Histologic_Type_mappingTable.json",
   "visual_attribute_template_path": "../reference/person_a/template_ref/visual_attribute_template_v1.2.1.json",
+  "normal_default_path": "../reference/person_a/template_ref/normal_typeLevel_default.json",
   "backend": {
-    "mode": "learnable_soft_prompt",
-    "model_name": "google/gemma-3-1b-it",
-    "model_revision": "dcc83ea841ab6100d6b47a070329e1ba4cf78752",
-    "checkpoint_path": "../reference/person_a/checkpoint/soft_prompt_stage2_64SP_50epoch_chunk_option_conditions_retrieval_mixed_best.pt",
-    "required_chunk_count": 3,
-    "retry_with_canonical_dx": true,
-    "max_input_len": 8192,
-    "max_new_tokens": 8192,
-    "dtype": "auto",
-    "require_cuda": true,
-    "device_map_strategy": "single_device",
-    "model_path": "../reference/person_a/checkpoint/gemma-3-1b-it"
+    "mode": "chunkwise_condition_classifier",
+    "condition_mode": "text_grounded",
+    "model_name": "abhinand/Osler-4B",
+    "model_revision": "d084b5cae41858251933eaad2f3db50bda2b2b40",
+    "model_path": "../reference/person_a/checkpoint/Osler-4B",
+    "head_path": "../reference/person_a/checkpoint/chunkwise_condition_head",
+    "mention_threshold": "val",
+    "require_cuda": true
   }
 }
