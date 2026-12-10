@@ -1,6 +1,6 @@
 name: person_a_report_and_query
 owner: person_A
-version: 0.11.0
+version: 0.11.2
 inputs: [CaseListInput@1.0, D.DxPairs@2.0, F.Chunks@2.0]
 outputs: [D.DxPairs@2.0, G.VisualAttributeQueries@2.0]
 runtime:

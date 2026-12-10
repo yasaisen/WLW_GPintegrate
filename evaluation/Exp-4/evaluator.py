@@ -20,6 +20,11 @@ def main() -> None:
     parser.add_argument("--criteria-ref", required=True)
     parser.add_argument("--relevance-judgments", required=True)
     parser.add_argument("--output-dir", required=True)
+    parser.add_argument(
+        "--accept-unverified-judgments",
+        action="store_true",
+        help="release content Hit/MRR/nDCG from judgments that are not human verified (recorded in summary and config)",
+    )
     args = parser.parse_args()
     run_exp4(
         run_roots={3: args.run_root_k3, 5: args.run_root_k5, 7: args.run_root_k7},
@@ -27,6 +32,7 @@ def main() -> None:
         criteria_reference=args.criteria_ref,
         judgments=args.relevance_judgments,
         output_dir=args.output_dir,
+        accept_unverified_judgments=args.accept_unverified_judgments,
     )
 
 

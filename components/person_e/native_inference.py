@@ -27,6 +27,7 @@ from components.person_e.selection import (
     SELECTION_SCOPE,
     select_layer,
 )
+from contracts.imaging import to_rgb_on_white
 from contracts.paths import resolve_person_reference_path, resolve_run_path
 
 
@@ -240,7 +241,7 @@ def _read_wsi_roi(slide: Any, roi: Mapping[str, Any]) -> Image.Image:
     source_size = (math.ceil(width / downsample), math.ceil(height / downsample))
     rgba = slide.read_region((x, y), level, source_size)
     try:
-        image = rgba.convert("RGB")
+        image = to_rgb_on_white(rgba)
     finally:
         rgba.close()
     target_size = (
@@ -267,7 +268,7 @@ def _roi_image(
         if not path.is_file():
             raise FileNotFoundError(f"ROI image is missing: {path}")
         with Image.open(path) as source:
-            return source.convert("RGB")
+            return to_rgb_on_white(source)
 
     wsi_path = _resolve_data_path(
         stain.get("filepath"),

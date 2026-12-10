@@ -76,8 +76,12 @@ def run_exp4(
     criteria_reference: str | Path,
     judgments: str | Path,
     output_dir: str | Path,
+    accept_unverified_judgments: bool = False,
 ) -> Path:
-    result = evaluate_retrieval_and_conditions(run_roots, mapping_table, criteria_reference, judgments)
+    result = evaluate_retrieval_and_conditions(
+        run_roots, mapping_table, criteria_reference, judgments,
+        accept_unverified_judgments=accept_unverified_judgments,
+    )
     result.setdefault("per_case", result.get("per_query", []))
     result.setdefault("per_roi", result.get("per_chunk_judgment", []))
     result.setdefault("per_class", result.get("condition_per_query", []))
@@ -86,7 +90,12 @@ def run_exp4(
         "run_roots": {str(k): str(Path(v).resolve()) for k, v in run_roots.items()},
         "judgment_join": ["query_key+document_sha256", "query_key+content_only_sha256"],
         "missing_judgment_policy": "N/A; never grade 0",
-        "content_metric_release_gate": "all five queries judged + human_verified + verified K3/K5/K7 union pool",
+        "content_metric_release_gate": (
+            "all retrieval queries judged; human_verified and K3/K5/K7 union-pool checks WAIVED by --accept-unverified-judgments"
+            if accept_unverified_judgments
+            else "all retrieval queries judged + human_verified + verified K3/K5/K7 union pool"
+        ),
+        "accept_unverified_judgments": accept_unverified_judgments,
         "stage_status_policy": "evaluate retrieval F independently from generation G",
     })
     artifacts = [path for root in run_roots.values() for path in artifact_paths(root)]
@@ -126,7 +135,7 @@ def run_exp6(
     bracs_run_root: str | Path,
     golden_reference: str | Path,
     bracs_reference: str | Path,
-    label_map: str | Path,
+    label_map: str | Path | None = None,
     output_dir: str | Path,
 ) -> Path:
     result = evaluate_visual_attribute_extraction(
@@ -154,3 +163,98 @@ def run_exp6(
     )
     return write_evaluation(output_dir, result, config=config, provenance=provenance)
 
+
+
+def run_exp7(
+    *,
+    run_roots: Mapping[str, str | Path],
+    gt_bracs: str | Path,
+    output_dir: str | Path,
+) -> Path:
+    from .metric_policy import POLICY_DESCRIPTIONS, SCORE_THRESHOLDS, evaluate_policy_sensitivity
+
+    result = evaluate_policy_sensitivity(
+        run_roots=run_roots, bracs_reference_path=gt_bracs, bootstrap_repetitions=BOOTSTRAP_REPETITIONS
+    )
+    config = _base_config("Exp-7")
+    config.update({
+        "run_roots": {name: str(Path(root).resolve()) for name, root in run_roots.items()},
+        "gt_bracs": str(Path(gt_bracs).resolve()),
+        "policies": POLICY_DESCRIPTIONS,
+        "score_thresholds": list(SCORE_THRESHOLDS),
+        "inputs": "D, E, J, G (+H for production parity) of finished Exp-1/Exp-2 runs; CLEE is not re-run",
+        "eligibility_rules": "identical to production matching: mapped criteria, stain in referenceWSI (empty = all), J status extracted; OR over target-DxPair queries",
+    })
+    provenance = build_provenance(
+        repo=REPO_ROOT,
+        source_paths={"gt_bracs": gt_bracs},
+        artifact_paths=[path for root in run_roots.values() for path in artifact_paths(root)],
+    )
+    return write_evaluation(output_dir, result, config=config, provenance=provenance)
+
+
+def run_exp8(
+    *,
+    replicates: Mapping[str, str | Path],
+    mpp_variants: Mapping[str, str | Path],
+    baseline_variant: str | None,
+    golden_reference: str | Path,
+    bracs_reference: str | Path,
+    bracs_run_root: str | Path,
+    label_map: str | Path | None = None,
+    output_dir: str | Path,
+) -> Path:
+    from .metric_robustness import evaluate_robustness
+
+    result = evaluate_robustness(
+        replicates=replicates,
+        mpp_variants=mpp_variants,
+        baseline_variant=baseline_variant,
+        golden_reference=golden_reference,
+        bracs_reference=bracs_reference,
+        bracs_run_root=bracs_run_root,
+        label_map=label_map,
+        bootstrap_repetitions=BOOTSTRAP_REPETITIONS,
+    )
+    config = {
+        "experiment_id": "Exp-8",
+        "metric_version": METRIC_VERSION,
+        "seed": SEED,
+        "bootstrap_repetitions": BOOTSTRAP_REPETITIONS,
+        "replicates": {name: str(Path(root).resolve()) for name, root in replicates.items()},
+        "mpp_variants": {name: str(Path(root).resolve()) for name, root in mpp_variants.items()},
+        "baseline_variant": baseline_variant,
+        "bracs_run_root_for_shared_loader": str(Path(bracs_run_root).resolve()),
+        "replicate_agreement": "per ROI x attribute: sorted final label set equality, top-1 option equality, max |score diff| over options",
+        "mpp_robustness": "Exp-6 D metrics per golden variant; paired image-macro bootstrap vs baseline variant",
+    }
+    artifacts = [
+        path
+        for root in [*replicates.values(), *mpp_variants.values()]
+        for path in Path(root).rglob("J_attributes.json")
+    ]
+    provenance = build_provenance(
+        repo=REPO_ROOT,
+        source_paths={"golden_reference": golden_reference, "bracs_reference": bracs_reference, "label_map": label_map},
+        artifact_paths=artifacts,
+    )
+    return write_evaluation(output_dir, result, config=config, provenance=provenance)
+
+
+def run_exp9(*, run_roots: Mapping[str, str | Path], output_dir: str | Path) -> Path:
+    from .metric_cost import evaluate_cost_and_failures
+
+    result = evaluate_cost_and_failures(run_roots)
+    config = {
+        "experiment_id": "Exp-9",
+        "metric_version": METRIC_VERSION,
+        "run_roots": {name: str(Path(root).resolve()) for name, root in run_roots.items()},
+        "sources": "run_manifest.json (+ E_run_manifest.json when present); no artifact is recomputed",
+        "timing_semantics": "per-stage elapsed_seconds as recorded by the runner (includes container start and model load)",
+    }
+    manifests = [
+        Path(root) / name for root in run_roots.values() for name in ("run_manifest.json", "E_run_manifest.json")
+        if (Path(root) / name).is_file()
+    ]
+    provenance = build_provenance(repo=REPO_ROOT, source_paths={}, artifact_paths=manifests)
+    return write_evaluation(output_dir, result, config=config, provenance=provenance)

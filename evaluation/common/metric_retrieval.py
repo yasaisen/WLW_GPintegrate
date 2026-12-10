@@ -150,7 +150,10 @@ def evaluate_retrieval_and_conditions(
     mapping_table_path: str | Path,
     criteria_reference_path: str | Path,
     judgments_path: str | Path,
+    accept_unverified_judgments: bool = False,
 ) -> dict[str, Any]:
+    """``accept_unverified_judgments`` releases content metrics from judgments that are not
+    human verified (e.g. rule-based); the summary then records that release mode explicitly."""
     mapping = load_json(mapping_table_path)
     criteria_reference = load_criteria_reference(criteria_reference_path)
     judgment_index, judgment_document = load_retrieval_judgments(judgments_path)
@@ -400,8 +403,8 @@ def evaluate_retrieval_and_conditions(
                         "informative_f1": binary["f1"],
                         "must_recall": must_hits / must_denominator if must_denominator else None,
                         "polarity_conflict_rate": polarity_conflicts / must_denominator if must_denominator else None,
-                        "not_mentioned_rate": sum(label == "Not_Mentioned" for label in predicted.values()) / len(expected) if expected else None,
-                        "informative_rate": sum(label in INFORMATIVE_LABELS for label in predicted.values()) / len(expected) if expected else None,
+                        "not_mentioned_rate": sum(predicted.get(option) == "Not_Mentioned" for option in expected) / len(expected) if expected else None,
+                        "informative_rate": sum(predicted.get(option) in INFORMATIVE_LABELS for option in expected) / len(expected) if expected else None,
                     }
             condition_row["condition_source"] = condition_source
             condition_row["reference_copied"] = condition_source in REFERENCE_COPIED_SOURCES
@@ -430,9 +433,10 @@ def evaluate_retrieval_and_conditions(
             )
 
     metrics: dict[str, dict[str, Any]] = {}
-    judgments_human_verified = judgment_document.get("human_verified") is True
+    judgments_human_verified = judgment_document.get("human_verified") is True or accept_unverified_judgments
     judgment_union_verified = (
         judgment_document.get("pool_scope", {}).get("is_exp4_k3_k5_k7_union_verified") is True
+        or accept_unverified_judgments
     )
     for k in sorted(run_roots):
         query_rows = [row for row in per_query if row["k"] == k and row["diagnosis"] in RETRIEVAL_CLASSES]
@@ -556,6 +560,12 @@ def evaluate_retrieval_and_conditions(
                 "human_verified": judgment_document.get("human_verified"),
                 "judgment_version": judgment_document.get("judgment_version"),
                 "pool_is_exp4_union_verified": judgment_document.get("pool_scope", {}).get("is_exp4_k3_k5_k7_union_verified"),
+                "content_metric_release_mode": (
+                    "human_verified"
+                    if judgment_document.get("human_verified") is True
+                    and judgment_document.get("pool_scope", {}).get("is_exp4_k3_k5_k7_union_verified") is True
+                    else ("accepted_unverified_judgments" if accept_unverified_judgments else "withheld_until_verified")
+                ),
             },
         },
         "per_query": per_query,
@@ -571,8 +581,9 @@ def evaluate_retrieval_and_conditions(
             "content_metric_release_gate": {
                 "requires_all_retrieval_queries_judged": True,
                 "retrieval_classes": list(RETRIEVAL_CLASSES),
-                "requires_human_verified": True,
-                "requires_exp4_k3_k5_k7_union_verified": True,
+                "requires_human_verified": not accept_unverified_judgments,
+                "requires_exp4_k3_k5_k7_union_verified": not accept_unverified_judgments,
+                "accept_unverified_judgments": accept_unverified_judgments,
             },
         },
         "errors": errors + representative_errors + [row for row in per_chunk if row["judgment_status"] == "missing_judgment"],

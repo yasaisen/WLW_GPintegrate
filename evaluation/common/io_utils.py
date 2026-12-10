@@ -146,6 +146,7 @@ def build_provenance(
     sources = {
         name: {"path": str(Path(path).resolve()), "sha256": sha256_file(path)}
         for name, path in source_paths.items()
+        if path is not None  # optional inputs (e.g. the deprecated --label-map) are simply absent
     }
     artifacts: dict[str, dict[str, Any]] = {}
     for raw_path in artifact_paths:

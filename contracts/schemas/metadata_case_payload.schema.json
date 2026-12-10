@@ -37,6 +37,9 @@
         "n_positive_hits": {"type": "integer", "minimum": 0},
         "n_must_false_hits": {"type": "integer", "minimum": 0},
         "n_observed_labels": {"type": "integer", "minimum": 0},
+        "n_positive_non_null_hits": {"type": "integer", "minimum": 0},
+        "n_positive_null_hits": {"type": "integer", "minimum": 0},
+        "null_exempt": {"type": "boolean"},
         "matched_attributes": {"$ref": "#/$defs/stringList"},
         "failed_attributes": {"$ref": "#/$defs/stringList"},
         "assigned_as_ref": {"type": "boolean"},
@@ -475,6 +478,10 @@
         "referenceBlock": {"type": ["array", "null"], "items": {"type": "string"}},
         "referenceType": {"$ref": "#/$defs/stringList"},
         "referenceWSI": {"$ref": "#/$defs/stringList"},
+        "referenceWSI_status": {
+          "type": "string",
+          "enum": ["matched", "no_stated_block_match_all_wsi", "no_reference_type_match_all_wsi"]
+        },
         "appear_reportTypes": {"$ref": "#/$defs/stringList"},
         "optionTypes": {"type": "string", "minLength": 1},
         "has_numericalData": {"type": "boolean"},

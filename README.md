@@ -20,7 +20,7 @@ production pipeline。每次正式執行的案例、映像、設定與時間會�
 程式庫、外部資產與執行資料必須位於同一層：
 
 ```text
-lab_23/
+lab_24/
 ├── WLW_GPintegrate/                 # 本程式庫
 ├── reference/                       # 模型、checkpoint、corpus、template；執行時唯讀
 └── run/                             # 輸入、輸出、cache 與 log
@@ -94,7 +94,7 @@ python pipeline/run_Dpipeline.py \
   --input ../analysis/goldenDataset_cleaned_v1.0_2603271640.json
 ```
 
-此 runner 固定使用 `wlw/person-d:2.3.1-lab24-production` Docker image 與 GPU，不依賴啟動它的
+此 runner 固定使用 `wlw/person-d:2.4.0-lab24-production` Docker image 與 GPU，不依賴啟動它的
 Python/conda 環境載入 Person D 模型。可用 `WLW_IMAGE_PERSON_D` 覆寫 image。整次 invocation 只啟動
 一個 container 並載入一次 CONCH；每個 case 的結果寫至
 `run/output/Dpipeline/<input-namespace>/cases/<case_id>/J_attributes.json`。
@@ -158,6 +158,30 @@ WSI 若比 J 新，也會拒絕載入。任何缺檔、布局衝突或驗證失�
 與 J 記錄的 E input 完全一致。`run_manifest.json` 會記錄 `load_visual_attribute_path`，並把該 stage
 標為 `execution_status: "loaded_existing_artifact"`，同時保存來源、目的路徑、SHA-256 與 producer。
 Person D matching 與後續 CLEE 不會跳過，仍使用本次 G 和載入的 J 產生 H、I。
+
+person-d 2.3.2 的 J 可由 person-d 2.4.0 載入：2.4.0 只改 matching，`native.json` 的
+`extraction_compatible_producers` 列出抽取完全相同的舊版 producer。
+
+`run_pipeline.py`（及 `run_pipeline_SIF.py`）另有 `--load-condition-path`，從先前完整 pipeline 的結果
+目錄載入 Person B 的 `F_chunks.json` 與 Person A 的 `G_queries.json`，跳過 knowledge_retrieval 與
+query_generation（含 LLM 條件生成），適合只改 matching 或 CLEE 時重跑：
+
+```bash
+python pipeline/run_pipeline.py \
+  --data-prefix-path /media/yasaisen/NAS8/for_research/datasets --has-structured-report \
+  --load-interest-pattern-path ../run/output/previous-pipeline \
+  --load-visual-attribute-path ../run/output/previous-pipeline \
+  --load-condition-path ../run/output/previous-pipeline
+```
+
+來源目錄必須是 `<path>/cases/<case_id>/` 布局且有 `run_manifest.json`。任何 case 啟動前會先檢查：
+每個選定 case 都有 F、G、`case_input.json`、`D_dx_pairs.json`；F/G 通過 schema、case_id 相同、
+producer 等於目前 Person B/A config 的 `component_version`；來源 manifest 的 effective chunk 數與
+A/B effective config 內容 hash（檔名）相同、`literature_artifact` 相同，且文獻檔不比 F/G 新；同一
+executor 時來源 stage 的 image 也必須相同（鏈式載入沿用 `origin_image`）。執行到 F/G stage 時再
+確認本次 materialized CaseList input 與 D 和來源完全相同。任何不符都會直接中止，不會回退成重跑。
+manifest 記錄 `load_condition_path`，F/G stage 標為 `loaded_existing_artifact` 並保存來源、SHA-256、
+producer 與 `origin_image`。
 
 只執行指定案例時，可重複使用 `--case-id`：
 
@@ -251,7 +275,7 @@ CaseList ─> Person C／WSI ROI 提案 ─> [E] ─> Person D／Visual Attribut
 
 ### Person A：報告解析與視覺條件生成
 
-版本：`0.11.0`
+版本：`0.11.2`（report_decompose 加記 `referenceWSI_status`；query generation 與 0.11.1 相同）
 
 Person A 有兩個入口：
 
@@ -287,7 +311,7 @@ model；每個有支援的診斷項目（UDH、ADH、DCIS、FEA、IC、PB）預�
 
 ### Person C：WSI Interest Pattern 與 ROI 提案
 
-版本：`0.1.0`
+版本：`0.5.0`
 
 Person C 的 `components.person_c.interest_pattern` 直接讀取 WSI，使用 CONCH dense features、BCSS
 vocabulary、vMF clustering 與 zero-shot 命名提出 ROI，輸出 `E.ROIs`。ROI JSON 只保存座標、MPP 與
@@ -301,22 +325,28 @@ accumulator 無法同時放入 GPU 時，使用數學等價的 `two_pass_gpu`，
 
 ### Person D：視覺屬性抽取與 Matching
 
-版本：`2.0.0`
+版本：`2.4.0`
 
-Person D 的 `visual_attribute_extraction` 只讀 E，使用 CONCH、固定 MPP 0.5、448×448 sliding window
-與 v0.0 規則引擎對每個 ROI 產生多標籤視覺屬性，輸出並保存 `J.VisualAttributes`。獨立的
-`matching_filter` 不讀影像或載入模型，只讀 J 與 G，輸出 `H.MatchedROIs`。
+Person D 的 `visual_attribute_extraction` 只讀 E，以 WSI 0.5 MPP 讀取 ROI，使用 CONCH 多視角 prompt
+ensemble（`decision_policy=ensemble_assessability`；views `global_pad`、`native_s224`、`mpp1_s224`，
+448 視窗、stride 224，所有 prompt 平均成 option prototype）對每個 ROI 產生多標籤視覺屬性，輸出並保存
+`J.VisualAttributes`（含每個 option 的分數，`Unable to confirm` 也保留在分數中）。獨立的
+`matching_filter` 不讀影像或載入模型，只讀 J 與 G，以 `positive_non_null_condition_hit` 規則輸出 `H.MatchedROIs`：
+至少一個正向條件（MT/HPT/LPT）命中「非虛無」選項才選入；只命中 `Absent` 等虛無（排除型）選項不算證據，
+虛無選項清單見 `reference/person_d/template_ref/visual_attribute_null_options.json`。Normal(N) 條件例外，
+任一正向命中即選入。Must_False 不否決。2.4.0 只改 matching，抽取與 2.3.2 相同，可載入 2.3.2 的 J。
 
-production 固定使用 `components/person_d/configs/native.json`，且 `matching.enable=true`。
-預設 `query_text_mode=index`、`query_text_idx=2` 以重現歷史 v0.0；`query_text_mode=all` 則將同一
-option 的 query matrices 逐位置平均後套用相同規則。缺失 MPP 補為 1.0 再轉成 0.5，明確非法值會被拒絕。
-J/H 的 `reference_versions` 會記錄 checkpoint、prompt hash、query aggregation、v0 rule profile 與 matching policy。
+production 固定使用 `components/person_d/configs/native.json`，且 `matching.enable=true`；Exp-6 的
+`run_Dpipeline.py` 使用 `native.extraction_eval.json`（同一演算法，只差 batch size）。ensemble 模式下
+config 的 `window_size`、`stride`、`query_text_mode`、`query_text_idx` 只為相容而保留，不影響抽取。
+缺失 MPP 補為 1.0，明確非法值會被拒絕。J/H 的 `reference_versions` 會記錄 checkpoint、prompt hash、
+views 與 matching policy。
 
 詳細 mapping 規則請見 [Person D README](components/person_d/README.md)。
 
 ### Person E：CLEE 證據選擇
 
-版本：`1.1.0`
+版本：`1.2.2`（沒有 visual-attribute query 的 DxPair 改記 `no_visual_attribute_query_for_dx_pair`）
 
 Person E 的 `components.person_e.clee` 結合 D 與 H，以正式 CLEE checkpoint、threshold bundle 與
 label space 選擇最終證據 ROI，輸出 `I.CLEESelectedROIs`。
@@ -393,21 +423,21 @@ python pipeline/run_pipeline.py \
 Production runner 期待以下 image tags：
 
 ```text
-wlw/person-a:0.11.0-lab25-production
+wlw/person-a:0.11.2-lab25-production
 wlw/person-b:0.5.1-lab25-production
-wlw/person-c:0.1.0-lab23-production
-wlw/person-d:2.3.1-lab24-production
-wlw/person-e:1.2.0-lab24-production
+wlw/person-c:0.5.0
+wlw/person-d:2.4.0-lab24-production
+wlw/person-e:1.2.2-lab24-production
 ```
 
 可由專案根目錄分別建立：
 
 ```bash
-docker build -f components/person_a/Dockerfile -t wlw/person-a:0.11.0-lab25-production .
+docker build -f components/person_a/Dockerfile -t wlw/person-a:0.11.2-lab25-production .
 docker build -f components/person_b/Dockerfile -t wlw/person-b:0.5.1-lab25-production .
-docker build -f components/person_c/Dockerfile -t wlw/person-c:0.1.0-lab23-production .
-docker build -f components/person_d/Dockerfile -t wlw/person-d:2.3.1-lab24-production .
-docker build -f components/person_e/Dockerfile -t wlw/person-e:1.2.0-lab24-production .
+docker build -f components/person_c/Dockerfile -t wlw/person-c:0.5.0 .
+docker build -f components/person_d/Dockerfile -t wlw/person-d:2.4.0-lab24-production .
+docker build -f components/person_e/Dockerfile -t wlw/person-e:1.2.2-lab24-production .
 ```
 
 正式流程需要 NVIDIA Container Toolkit 與可用 CUDA GPU。已驗證環境為 RTX 4090 24 GB、driver
@@ -486,7 +516,7 @@ docker compose -f integration/compose.yaml config --quiet
 
 各元件另有自己的測試與資產驗證命令。例如 Person C 的完整測試應在其 image 中執行；Person D
 測試會核對 prompts 與 CONCH checkpoint digest，並驗證 all-query aggregation、MPP、視窗與
-`any_positive_condition_hit` matching。
+`positive_non_null_condition_hit` matching。
 
 一次 production run 完成後，建議至少確認：
 
@@ -494,7 +524,7 @@ docker compose -f integration/compose.yaml config --quiet
 2. `completed_cases` 數量與輸入案例相同，每案有七筆 execution records。
 3. D–J 的 `producer`、`case_id` 與 `reference_versions` 符合預期。
 4. G 的 `reference_versions.chunkwise_condition_generation` 存在，`condition_mode` 符合預期，且 `model_integrity.integrity_verified=true`。
-5. J 的 `models_loaded=true`，且 H 記錄 `any_positive_condition_hit` matching policy。
+5. J 的 `models_loaded=true`，且 H 記錄 `positive_non_null_condition_hit` matching policy 與 null options hash。
 6. I 的 `execution_statuses`、evaluated／selected／skipped 計數與 ROI `selection_history` 一致。
 
 ## 結果判讀與限制

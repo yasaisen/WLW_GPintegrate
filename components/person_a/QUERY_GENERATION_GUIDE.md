@@ -114,7 +114,7 @@ docker run --rm --gpus all --network none \
   -v "$(pwd)/../reference:/reference:ro" \
   -v "$(pwd)/../run:/run" \
   --entrypoint python \
-  wlw/person-a:0.11.0-lab25-production \
+  wlw/person-a:0.11.2-lab25-production \
   -m components.person_a.query_generation \
   --input /run/output/work/D_dx_pairs.json \
   --input /run/output/work/F_chunks.json \

@@ -1,5 +1,5 @@
 {
-  "component_version": "person-d/conch-prompt-ensemble:2.3.1",
+  "component_version": "person-d/conch-prompt-ensemble:2.4.0",
   "mode": "native",
   "device": "auto",
   "extraction": {
@@ -21,6 +21,11 @@
     ]
   },
   "matching": {
-    "enable": true
-  }
+    "enable": true,
+    "null_options_path": "../reference/person_d/template_ref/visual_attribute_null_options.json",
+    "null_options_sha256": "d39ad626b91107eed03d479031edc4827cf62c04a0f0ff372a5d949a2ebbaf7a"
+  },
+  "extraction_compatible_producers": [
+    "person-d/conch-prompt-ensemble:2.3.2"
+  ]
 }

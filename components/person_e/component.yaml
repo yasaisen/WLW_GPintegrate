@@ -1,6 +1,6 @@
 name: clee
 owner: person_E
-version: 1.2.0
+version: 1.2.2
 inputs: [D.DxPairs@2.0, H.MatchedROIs@2.0]
 outputs: [I.CLEESelectedROIs@2.0]
 runtime:

@@ -10,6 +10,7 @@ import numpy as np
 from shapely.geometry.base import BaseGeometry
 
 from .artifacts import (
+    clee_run_mode,
     case_directories,
     clee_score,
     dx_pair_id,
@@ -268,6 +269,7 @@ def _random_baseline(
         "coverage_mean_mc_se": coverage_summary["se"],
         "coverage_mean_ci_95": coverage_summary["ci_95"],
         "area_match_failures": match_failures,
+        "area_target_shortfall": (max(0, budget - len(area_targets)) if area_targets is not None else 0),
         "area_matching_method": "five_log_area_quantile_bins" if area_targets else None,
     }
 
@@ -445,11 +447,11 @@ def evaluate_evidence_pipeline(
             per_case.append(row)
             continue
         if has_matching and effective_matching_policy is None:
+            references = h_artifact.get("payload", {}).get("reference_versions", {})
             policy = (
-                h_artifact.get("payload", {})
-                .get("reference_versions", {})
-                .get("visual_matching_filter", {})
-                .get("selection_policy")
+                references.get("visual_attributes_matching_filter", {}).get("policy")
+                # person_d <= 0.4.0 artifacts recorded the policy under this legacy key
+                or references.get("visual_matching_filter", {}).get("selection_policy")
             )
             effective_matching_policy = str(policy) if policy else "unknown_from_artifact"
         target_dx_id = dx_pair_id(d_artifact)
@@ -537,8 +539,9 @@ def evaluate_evidence_pipeline(
         if has_matching:
             coverage_f = _target_mean(measurements, gt_case.case_class, "coverage_f") or 0.0
             coverage_g = _target_mean(measurements, gt_case.case_class, "coverage_g") or 0.0
-            other_f = _other_mean(measurements, gt_case.case_class, "coverage_f") or 0.0
-            other_g = _other_mean(measurements, gt_case.case_class, "coverage_g") or 0.0
+            has_other = any(item["reference_class"] != gt_case.case_class for item in measurements)
+            other_f = (_other_mean(measurements, gt_case.case_class, "coverage_f") or 0.0) if has_other else None
+            other_g = (_other_mean(measurements, gt_case.case_class, "coverage_g") or 0.0) if has_other else None
             row.update(
                 {
                     "candidate_retention_g": len(g_ids) / len(f_ids) if f_ids else None,
@@ -546,7 +549,7 @@ def evaluate_evidence_pipeline(
                     "coverage_g_target": coverage_g,
                     "coverage_g_other": other_g,
                     "cer_g_given_f_target": coverage_g / coverage_f if coverage_f else None,
-                    "cer_g_given_f_other": other_g / other_f if other_f else None,
+                    "cer_g_given_f_other": other_g / other_f if other_f and other_g is not None else None,
                     "h_retention_given_g": (row["coverage_h_target"] or 0.0) / coverage_g if coverage_g else None,
                     "g_status": "upstream_unreachable" if not coverage_f else ("empty_prediction" if not g_ids else "evaluated"),
                 }
@@ -554,6 +557,10 @@ def evaluate_evidence_pipeline(
             for threshold in COVERAGE_THRESHOLDS:
                 reachable = [item for item in measurements if item["reference_class"] == gt_case.case_class and item["coverage_f"] >= threshold]
                 row[f"g_reference_hit_retention_{threshold}"] = finite_mean(int(item["coverage_g"] >= threshold) for item in reachable) if reachable else None
+        for threshold in HIT_THRESHOLDS:
+            row[f"stage_attribution_{threshold}"] = _stage_attribution(
+                measurements, gt_case.case_class, threshold, has_matching
+            )
         concentration = _reference_class_concentration(h_ids, predictions, references, gt_case.case_class)
         row.update(concentration)
 
@@ -571,6 +578,9 @@ def evaluate_evidence_pipeline(
         )
 
         native_areas = [predictions[roi_id].area for roi_id in h_ids if roi_id in predictions]
+        if len(native_areas) != len(h_ids):
+            errors.append({"case_id": case_id, "severity": "warning", "status": "area_matched_random_budget_shortfall",
+                           "reason": f"{len(h_ids) - len(native_areas)} native H ROI(s) lack valid geometry"})
         conditional = _random_baseline(
             pool_ids=sorted(submitted_ids), budget=len(h_ids), predictions=predictions, targets=target_references,
             repetitions=random_repetitions, seed=SEED + int(case_id) if case_id.isdigit() else SEED,
@@ -605,6 +615,11 @@ def evaluate_evidence_pipeline(
         "shared_C_artifact_hash": _combined_identity_hash(shared_hashes),
         "per_case_C_identity_hash": shared_hashes,
         "stage_subset_contract": "H subset G subset F" if has_matching else "H subset F; CE bridge is not G",
+        "stage_attribution_counts": {
+            str(threshold): dict(Counter(row.get(f"stage_attribution_{threshold}") for row in per_case if row.get("status") == "evaluated"))
+            for threshold in HIT_THRESHOLDS
+        },
+        "stage_attribution_definition": "union coverage of target references; first of F/G/H where no target reaches the threshold",
         "random_seed": SEED,
         "random_repetitions": random_repetitions,
     }
@@ -618,6 +633,7 @@ def evaluate_evidence_pipeline(
             "metrics": metrics,
             "status_counts": status_counts,
             "effective_matching_policy": effective_matching_policy if has_matching else "not_applicable_ce_bridge",
+            "clee_run_mode": clee_run_mode(root),
         },
         "per_case": per_case,
         "per_roi": per_reference,
@@ -626,6 +642,26 @@ def evaluate_evidence_pipeline(
         "errors": errors,
         "e_per_roi": e_result["per_roi"] if e_result else [],
     }
+
+
+def _stage_attribution(
+    measurements: list[dict[str, Any]], case_class: str, threshold: float, has_matching: bool
+) -> str:
+    """First stage at which every target reference falls below union coverage ``threshold``.
+
+    ``hit`` = some target reference keeps coverage >= threshold through H; ``f_miss`` = no
+    target is reached by the Person C union; ``g_drop`` = F reaches a target but the matching
+    filter keeps none; ``h_miss`` = the CLEE input reaches a target but the native selection does not.
+    """
+
+    targets = [row for row in measurements if row["reference_class"] == case_class]
+    if not any(row["coverage_f"] >= threshold for row in targets):
+        return "f_miss"
+    if has_matching and not any(row["coverage_g"] >= threshold for row in targets):
+        return "g_drop"
+    if not any(row["coverage_h"] >= threshold for row in targets):
+        return "h_miss"
+    return "hit"
 
 
 def _combined_identity_hash(values: Mapping[str, str]) -> str:
@@ -869,7 +905,19 @@ def compare_frameworks(evaluation_dirs: Mapping[str, str | Path], bootstrap_repe
                 "mismatch_case_ids": mismatches,
             }
         identity_checks[f"{left}_vs_{right}"] = checks
+    attribution_rows: list[dict[str, Any]] = []
+    all_cases = sorted({case_id for rows in rows_by_exp.values() for case_id in rows})
+    for case_id in all_cases:
+        entry: dict[str, Any] = {"case_id": case_id}
+        for experiment, rows in sorted(rows_by_exp.items()):
+            row = rows.get(case_id, {})
+            entry.setdefault("class", row.get("class"))
+            entry[f"{experiment}.status"] = row.get("status")
+            for threshold in HIT_THRESHOLDS:
+                entry[f"{experiment}.stage_attribution_{threshold}"] = row.get(f"stage_attribution_{threshold}")
+        attribution_rows.append(entry)
     return {
+        "per_case_stage_attribution": attribution_rows,
         "paired_comparisons": comparisons,
         "artifact_identity_checks": identity_checks,
         "bootstrap_repetitions": bootstrap_repetitions,

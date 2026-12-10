@@ -59,6 +59,12 @@ def canonicalize_histologic_type(value: Any, *, context: str) -> str:
     return _INPUT_ALIASES.get(value.strip().casefold(), OTHERS)
 
 
+def is_recognized_histologic_type_input(value: Any) -> bool:
+    """True when ``value`` is a canonical class or a known alias (not the silent catch-all)."""
+
+    return isinstance(value, str) and value.strip().casefold() in _INPUT_ALIASES
+
+
 def canonicalize_label_text(value: Any) -> Any:
     """Replace an exact legacy label in a text field without rewriting prose."""
 

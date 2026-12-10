@@ -21,6 +21,9 @@ from contracts.paths import sibling_logical_path
 from contracts.runtime import cli_parser, load_config, load_inputs, write_artifact
 
 
+NO_QUERY_REASON = "no_visual_attribute_query_for_dx_pair"
+
+
 def _reject_legacy_condition_provenance(payload: Mapping[str, Any]) -> None:
     """Prevent pre-isolation H artifacts from re-entering inference."""
 
@@ -496,6 +499,14 @@ def main() -> None:
 
         if not eligible_roi_ids:
             backend_statuses.append("skipped_no_eligible_rois")
+            # A dx_pair without any visual-attribute query (e.g. a non-Histologic_Type
+            # DxItem such as Microcalcification in the CDE pipeline) never reached the
+            # visual filter, so no ROI was "rejected" upstream; say so explicitly.
+            skip_reason = (
+                "upstream_visual_filter_rejected"
+                if all_query_ids
+                else NO_QUERY_REASON
+            )
             for _, roi in roi_entries:
                 roi["selection_history"].append(
                     _clee_event(
@@ -504,7 +515,7 @@ def main() -> None:
                         dx_pair_id=dx_pair_id,
                         action="inference_skipped",
                         status="skipped",
-                        reason="upstream_visual_filter_rejected",
+                        reason=skip_reason,
                         query_ids=all_query_ids,
                     )
                 )

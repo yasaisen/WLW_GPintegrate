@@ -1,8 +1,11 @@
 """Stable label-map reader used by the offline evaluators.
 
-Person D no longer needs the historical criteria alias map during inference,
-but Exp-6 still needs that versioned asset to compare predictions with legacy
-Golden and BRACS reference labels.  Keeping this tiny resolver in the
+Person D no longer needs the historical criteria alias map during inference.
+Since 2026-12-10 the evaluators default to ``EMPTY_LABEL_MAP`` (exact, then
+case-folded matching): no Golden/BRACS reference or J label uses the old
+aliases, and Exp-6 with the old map (old_ref/person_d/template_ref/
+criteria_label_map.json) and with the empty map are identical.  An explicit
+``--label-map`` is still accepted for re-running historical evaluations.  Keeping this tiny resolver in the
 evaluation package prevents evaluator reproducibility from depending on the
 current Person D runtime API.
 """
@@ -11,6 +14,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Mapping
+
+
+EMPTY_LABEL_MAP = {
+    "version": "none",
+    "criteria_version": "1.2.1",
+    "global_aliases": {},
+    "attribute_aliases": {},
+}
 
 
 @dataclass(frozen=True)

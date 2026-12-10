@@ -1,5 +1,5 @@
 {
-  "component_version": "person-e/clee:1.2.0",
+  "component_version": "person-e/clee:1.2.2",
   "backend": {
     "mode": "fixture",
     "fixture_importance_score_cycle": [0.82, 0.55]

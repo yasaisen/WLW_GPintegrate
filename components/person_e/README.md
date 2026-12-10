@@ -1,6 +1,13 @@
 # Person E: CLEE evidence selection
 
-Component version: `person-e/clee:1.2.0`.
+Component version: `person-e/clee:1.2.2`.
+
+1.2.2: a dx_pair without any visual-attribute query (e.g. a non-Histologic_Type DxItem such as
+Microcalcification in the CDE pipeline, which builds queries only for Histologic_Type) is skipped with
+reason `no_visual_attribute_query_for_dx_pair` instead of the misleading
+`upstream_visual_filter_rejected`; selection itself is unchanged.
+1.2.1: transparent WSI/crop pixels are composited onto white (`contracts.imaging.to_rgb_on_white`)
+instead of being turned black by dropping alpha; opaque inputs are unaffected.
 
 This component consumes one `D.DxPairs@2.0` artifact and the matching
 `H.MatchedROIs@2.0` artifact. It writes `I.CLEESelectedROIs@2.0`, preserving

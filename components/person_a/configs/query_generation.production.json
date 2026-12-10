@@ -1,5 +1,5 @@
 {
-  "component_version": "person-a/query-generation:0.11.0",
+  "component_version": "person-a/query-generation:0.11.1",
   "asset_integrity": "enforce",
   "visual_attribute_template_path": "../reference/person_a/template_ref/visual_attribute_template_v1.2.1.json",
   "normal_default_path": "../reference/person_a/template_ref/normal_typeLevel_default.json",

@@ -51,7 +51,8 @@ def manifest_case_status(run_root: str | Path, *, require_hpc: bool = False) -> 
     for item in manifest.get("skipped_cases", []):
         statuses[str(item.get("case_id"))] = "failed"
     errors = [dict(item) for item in manifest.get("skipped_cases", [])]
-    if require_hpc:
+    # Local CLEE runs (no --pass-to-hpc-clee) record every case as completed and need no HPC manifest.
+    if require_hpc and any(status == "passed_to_hpc" for status in statuses.values()):
         hpc_path = root / "E_run_manifest.json"
         if not hpc_path.is_file():
             raise FileNotFoundError(f"Missing HPC completion manifest: {hpc_path}")
@@ -63,6 +64,48 @@ def manifest_case_status(run_root: str | Path, *, require_hpc: bool = False) -> 
         for case_id in completed:
             statuses[case_id] = "completed"
     return statuses, errors
+
+
+OFFICIAL_CLEE = {"context": 500, "pp_num_gpus": 4, "attention": "flash_attention_3"}
+
+
+def clee_run_mode(run_root: str | Path) -> dict[str, Any]:
+    """Which CLEE produced the I artifacts: HPC (E_run_manifest) or a local run.
+
+    The official setting is context 500 / PP4 / FlashAttention-3; any other
+    effective setting (e.g. the single-GPU context-8 SDPA feasibility run) is
+    marked ``provisional`` and must not be compared with HPC results.
+    """
+
+    root = Path(run_root)
+    e_manifest_path = root / "E_run_manifest.json"
+    source = "hpc_e_manifest" if e_manifest_path.is_file() else "local_run_manifest"
+    if e_manifest_path.is_file():
+        # pipeline/run_Epipeline_SIF.py records the fixed HPC setting at top level.
+        e_manifest = load_json(e_manifest_path)
+        effective = {
+            "context": e_manifest.get("max_roi_dxitem_inputs_per_forward"),
+            "pp_num_gpus": e_manifest.get("pp_num_gpus"),
+            "attention": e_manifest.get("attention_implementation"),
+        }
+    else:
+        manifest_path = root / "run_manifest.json"
+        configuration = (
+            load_json(manifest_path).get("clee_configuration") or {}
+            if manifest_path.is_file()
+            else {}
+        )
+        effective = {
+            "context": configuration.get("effective_max_roi_dxitem_inputs_per_forward"),
+            "pp_num_gpus": configuration.get("effective_pp_num_gpus"),
+            "attention": configuration.get("effective_attention_implementation"),
+        }
+    return {
+        "source": source,
+        "effective": effective,
+        "official": dict(OFFICIAL_CLEE),
+        "provisional": effective != OFFICIAL_CLEE,
+    }
 
 
 def single_case(artifact: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -117,9 +160,8 @@ def dx_pair_id(artifact: Mapping[str, Any]) -> str | None:
 def selection_events(roi: Mapping[str, Any], stage: str, target_dx_pair_id: str | None = None) -> list[Mapping[str, Any]]:
     events = [event for event in roi.get("selection_history", []) if event.get("stage") == stage]
     if target_dx_pair_id:
-        scoped = [event for event in events if event.get("dx_pair_id") in (None, target_dx_pair_id)]
-        if scoped:
-            events = scoped
+        # Events of another DxPair never count for the target; dx_pair-less events (e.g. CE bridge) do.
+        events = [event for event in events if event.get("dx_pair_id") in (None, target_dx_pair_id)]
     return events
 
 

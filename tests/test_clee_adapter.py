@@ -225,6 +225,62 @@ class CLEEAdapterTests(unittest.TestCase):
 
         self.assertEqual(4, len(evaluated_queryless_events))
 
+    def test_dx_pair_without_query_reports_no_query_not_upstream_rejection(self) -> None:
+        from components.person_e.clee import NO_QUERY_REASON
+        from contracts.metadata import dx_items
+
+        h_artifact = json.loads(
+            (ROOT / "components/person_d/examples/H_matches.expected.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        records = dx_items(h_artifact["payload"])
+        target_item, target_record = next(iter(records.items()))
+        target_id = target_record["dx_pair_id"]
+        target_record["visualAttrQueries"] = []
+        for _, roi in iter_rois(h_artifact["payload"]):
+            roi["selection_history"] = [
+                event
+                for event in roi["selection_history"]
+                if not (
+                    event["stage"] == "visual_attributes_matching_filter"
+                    and event.get("dx_pair_id") == target_id
+                )
+            ]
+        d_artifact = deepcopy(h_artifact)
+        d_artifact["contract"] = "D.DxPairs"
+        d_artifact["artifact_id"] = "D-case-001"
+        d_artifact["producer"] = "test/person-a"
+
+        RUN_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=RUN_ROOT) as temp_dir:
+            work = Path(temp_dir)
+            d_path = work / "D_dx_pairs.json"
+            h_path = work / "H_matches.json"
+            i_path = work / "I_selected_rois.json"
+            d_path.write_text(json.dumps(d_artifact) + "\n", encoding="utf-8")
+            h_path.write_text(json.dumps(h_artifact) + "\n", encoding="utf-8")
+            completed = subprocess.run(
+                [
+                    sys.executable, "-m", "components.person_e.clee",
+                    "--input", str(d_path), "--input", str(h_path),
+                    "--output", str(i_path),
+                    "--config", str(ROOT / "components/person_e/configs/default.json"),
+                ],
+                cwd=ROOT, capture_output=True, text=True,
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr)
+            result = json.loads(i_path.read_text(encoding="utf-8"))
+
+        validate_artifact(result, "I.CLEESelectedROIs")
+        reasons = {
+            event["reason"]
+            for _, roi in iter_rois(result["payload"])
+            for event in roi["selection_history"]
+            if event["stage"] == "clee" and event.get("dx_pair_id") == target_id
+        }
+        self.assertEqual({NO_QUERY_REASON}, reasons, target_item)
+
     def test_multiple_dxitem_traces_merge_on_one_roi(self) -> None:
         roi = {"roi_id": "roi-1"}
         _merge_pseudo_dx_pair(

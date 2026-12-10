@@ -2707,6 +2707,23 @@ def _reference_wsi_ids(
     return selected
 
 
+def _reference_wsi_status(
+    finding: dict[str, Any],
+    source_case: dict[str, Any],
+    definition: dict[str, Any],
+    reference_wsi: list[str],
+) -> str:
+    """Explain an empty referenceWSI (which downstream treats as every WSI)."""
+
+    if reference_wsi:
+        return 'matched'
+    stated_blocks = set(_stated_blocks(finding.get('referenceBlock')))
+    known_blocks = {str(block['block_id']) for block in source_case['tissue_blocks']}
+    if stated_blocks and not stated_blocks & known_blocks:
+        return 'no_stated_block_match_all_wsi'
+    return 'no_reference_type_match_all_wsi'
+
+
 def _reference_blocks(
     finding: dict[str, Any],
     reference_wsi: list[str],
@@ -2743,6 +2760,18 @@ def _structured_case(
             log['secondary_findings_dropped'][item] += len(findings) - 1
         definition = catalog[item]
         reference_wsi = _reference_wsi_ids(finding, source_case, definition)
+        reference_status = _reference_wsi_status(
+            finding, source_case, definition, reference_wsi
+        )
+        if reference_status != 'matched':
+            # An empty referenceWSI means "every WSI" downstream; make the fallback visible.
+            log['case_flags'].setdefault(case_id, []).append(f'{item}:{reference_status}')
+            logging.getLogger(__name__).warning(json.dumps({
+                'event': 'reference_wsi_fallback_all_wsi',
+                'case_id': case_id,
+                'dx_item': item,
+                'reference_wsi_status': reference_status,
+            }, ensure_ascii=True))
         result_text = finding['DxResultTxt']
         raw_result_text = finding['DxResultRawTxt']
         if item == 'Histologic_Type':
@@ -2759,6 +2788,7 @@ def _structured_case(
             ),
             'referenceType': list(definition.get('referenceType', [])),
             'referenceWSI': reference_wsi,
+            'referenceWSI_status': reference_status,
             'appear_reportTypes': list(definition.get('appear_reportTypes', [])),
             'optionTypes': definition['optionTypes'],
             'has_numericalData': definition['has_numericalData'],

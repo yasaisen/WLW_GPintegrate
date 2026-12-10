@@ -12,7 +12,13 @@ from .gt_loaders import load_report_reference
 from .io_utils import load_json, metric_record
 from .statistics import finite_mean, prf
 
-_NUMBER_UNIT = re.compile(r"(?<!\w)([-+]?\d+(?:\.\d+)?)\s*(mm|cm|%|毫米|公分)?", re.IGNORECASE)
+# A number must not continue an identifier/number ("Ki-67", "pT1c", "1.2"), except after a
+# dimension separator ("1.5x1.2 cm", "0.8cm×0.5cm").
+_NUMBER_UNIT = re.compile(
+    r"(?:(?<=[x×X*])|(?<![\w.\-+]))(\d+(?:\.\d+)?)\s*(mm|cm|%|毫米|公分)?(?!(?![x×X*])[\w.])",
+    re.IGNORECASE,
+)
+_DIMENSION_SEPARATOR = re.compile(r"^\s*[x×X*]\s*$")
 
 
 def normalize_text(value: Any) -> str:
@@ -55,10 +61,18 @@ def _normalized_occurrence(
 
 def _numeric_values(occurrence: Mapping[str, Any]) -> list[tuple[float, str | None]]:
     source = occurrence.get("DxResultTxt") or occurrence.get("DxResultRawTxt") or ""
+    text = str(source)
+    matches = list(_NUMBER_UNIT.finditer(text))
+    raw: list[tuple[float, str | None]] = [
+        (float(match.group(1)), match.group(2).casefold() if match.group(2) else None) for match in matches
+    ]
+    # "1.5 x 1.2 cm": a unitless dimension shares the unit of the next dimension of the same expression.
+    for index in range(len(raw) - 2, -1, -1):
+        between = text[matches[index].end():matches[index + 1].start()]
+        if raw[index][1] is None and raw[index + 1][1] is not None and _DIMENSION_SEPARATOR.match(between):
+            raw[index] = (raw[index][0], raw[index + 1][1])
     result: list[tuple[float, str | None]] = []
-    for match in _NUMBER_UNIT.finditer(str(source)):
-        value = float(match.group(1))
-        unit = match.group(2).casefold() if match.group(2) else None
+    for value, unit in raw:
         if unit in {"cm", "公分"}:
             value *= 10.0
             unit = "mm"
@@ -313,7 +327,7 @@ def evaluate_report_decomposition(
 
         pair_tp = pair_fp = pair_fn = 0
         exact = True
-        core_exact = True
+        core_exact: bool | None = None
         histologic_class_tp = histologic_class_fp = histologic_class_fn = 0
         unmatched_fields: list[str] = []
         for dx_item in sorted(gt_presence | pred_presence):
@@ -373,7 +387,9 @@ def evaluate_report_decomposition(
             "histologic_type_class_tp": histologic_class_tp,
             "histologic_type_class_fp": histologic_class_fp,
             "histologic_type_class_fn": histologic_class_fn,
-            "histologic_type_class_exact": histologic_class_fp == 0 and histologic_class_fn == 0,
+            "histologic_type_class_exact": (
+                histologic_class_fp == 0 and histologic_class_fn == 0 if core_exact is not None else None
+            ),
             "unmatched_fields": unmatched_fields,
             "reference_multiplicity": sum(max(0, len(_occurrences(value)) - 1) for value in gt_items.values()),
             "raw_report_missing": not bool(reference.get("report_raw_content")),
@@ -419,6 +435,8 @@ def evaluate_report_decomposition(
         for row in numeric_rows
         if row.get("status") in {"missing_prediction_value", "missing_prediction_occurrence"}
     ]
+    # Cases where neither reference nor prediction has Histologic_Type have no defined exact match.
+    histologic_rows = [row for row in per_case if row.get("histologic_type_dxpair_exact") is not None]
     metrics = {
         "A.all_reference_dxitems_presence_precision": metric_record("A.all_reference_dxitems_presence_precision", presence_prf["precision"], aggregation="delivery_coverage_micro", numerator=presence_totals["tp"], denominator=presence_totals["tp"] + presence_totals["fp"], eligible_n=evaluated_n, total_n=total_cases),
         "A.all_reference_dxitems_presence_recall": metric_record("A.all_reference_dxitems_presence_recall", presence_prf["recall"], aggregation="delivery_coverage_micro", numerator=presence_totals["tp"], denominator=presence_totals["tp"] + presence_totals["fn"], eligible_n=evaluated_n, total_n=total_cases),
@@ -427,15 +445,15 @@ def evaluate_report_decomposition(
         "A.all_reference_dxpair_exact_macro_f1_by_dxitem": metric_record("A.all_reference_dxpair_exact_macro_f1_by_dxitem", macro_f1, aggregation="exact_text_dxitem_macro", eligible_n=len(per_dxitem), total_n=len(per_dxitem)),
         "A.all_reference_dxpair_exact_recall": metric_record("A.all_reference_dxpair_exact_recall", pair_prf["recall"], aggregation="exact_text_reference_occurrence_micro", numerator=pair_totals["tp"], denominator=pair_totals["tp"] + pair_totals["fn"], eligible_n=evaluated_n, total_n=total_cases),
         "A.all_reference_case_exact_match": metric_record("A.all_reference_case_exact_match", sum(row["dxpair_exact"] for row in per_case) / total_cases if total_cases else None, aggregation="exact_text_case_macro", numerator=sum(row["dxpair_exact"] for row in per_case), denominator=total_cases, eligible_n=evaluated_n, total_n=total_cases),
-        "A.histologic_type_dxpair_exact_match": metric_record("A.histologic_type_dxpair_exact_match", sum(row["histologic_type_dxpair_exact"] for row in per_case) / total_cases if total_cases else None, aggregation="within_scope_exact_text_case_macro", numerator=sum(row["histologic_type_dxpair_exact"] for row in per_case), denominator=total_cases, eligible_n=evaluated_n, total_n=total_cases),
+        "A.histologic_type_dxpair_exact_match": metric_record("A.histologic_type_dxpair_exact_match", sum(bool(row["histologic_type_dxpair_exact"]) for row in histologic_rows) / len(histologic_rows) if histologic_rows else None, aggregation="within_scope_exact_text_case_macro", numerator=sum(bool(row["histologic_type_dxpair_exact"]) for row in histologic_rows), denominator=len(histologic_rows), eligible_n=len(histologic_rows), total_n=total_cases, null_reason="no_case_with_histologic_type_in_reference_or_prediction"),
         "A.histologic_type_class_micro_f1": metric_record("A.histologic_type_class_micro_f1", histologic_class_prf["f1"], aggregation="within_scope_class_occurrence_micro", eligible_n=evaluated_n, total_n=total_cases),
-        "A.histologic_type_class_case_exact_match": metric_record("A.histologic_type_class_case_exact_match", finite_mean(row["histologic_type_class_exact"] for row in per_case), aggregation="within_scope_class_case_macro", numerator=sum(row["histologic_type_class_exact"] for row in per_case), denominator=total_cases, eligible_n=evaluated_n, total_n=total_cases),
-        "A.numeric_gt_value_coverage": metric_record("A.numeric_gt_value_coverage", len(numeric_paired) / len(numeric_gt_rows) if numeric_gt_rows else None, aggregation="paired_explicit_numeric_gt_value_micro", numerator=len(numeric_paired), denominator=len(numeric_gt_rows), eligible_n=len(numeric_paired), total_n=len(numeric_gt_rows), null_reason="no_explicit_numeric_reference_values"),
-        "A.numeric_unit_dimension_correctness": metric_record("A.numeric_unit_dimension_correctness", sum(row.get("unit_dimension_correct") is True for row in numeric_paired) / len(numeric_paired) if numeric_paired else None, aggregation="paired_numeric_value_micro", numerator=sum(row.get("unit_dimension_correct") is True for row in numeric_paired), denominator=len(numeric_paired), eligible_n=len(numeric_paired), total_n=len(numeric_gt_rows), null_reason="no_paired_numeric_values"),
+        "A.histologic_type_class_case_exact_match": metric_record("A.histologic_type_class_case_exact_match", finite_mean(row["histologic_type_class_exact"] for row in histologic_rows), aggregation="within_scope_class_case_macro", numerator=sum(bool(row["histologic_type_class_exact"]) for row in histologic_rows), denominator=len(histologic_rows), eligible_n=len(histologic_rows), total_n=total_cases, null_reason="no_case_with_histologic_type_in_reference_or_prediction"),
+        "A.all_reference_dxitems_numeric_gt_value_coverage": metric_record("A.all_reference_dxitems_numeric_gt_value_coverage", len(numeric_paired) / len(numeric_gt_rows) if numeric_gt_rows else None, aggregation="paired_explicit_numeric_gt_value_micro", numerator=len(numeric_paired), denominator=len(numeric_gt_rows), eligible_n=len(numeric_paired), total_n=len(numeric_gt_rows), null_reason="no_explicit_numeric_reference_values"),
+        "A.all_reference_dxitems_numeric_unit_dimension_correctness": metric_record("A.all_reference_dxitems_numeric_unit_dimension_correctness", sum(row.get("unit_dimension_correct") is True for row in numeric_paired) / len(numeric_paired) if numeric_paired else None, aggregation="paired_numeric_value_micro", numerator=sum(row.get("unit_dimension_correct") is True for row in numeric_paired), denominator=len(numeric_paired), eligible_n=len(numeric_paired), total_n=len(numeric_gt_rows), null_reason="no_paired_numeric_values"),
     }
     for dimension, suffix, unit in (("mm", "mm", "mm"), ("%", "percent", "percentage_points"), ("unitless", "unitless", "native_unit")):
         subset = [row for row in numeric_comparable if row.get("dimension") == dimension]
-        name = f"A.numeric_mae_{suffix}"
+        name = f"A.all_reference_dxitems_numeric_mae_{suffix}"
         metrics[name] = metric_record(
             name,
             finite_mean(row.get("absolute_error") for row in subset),

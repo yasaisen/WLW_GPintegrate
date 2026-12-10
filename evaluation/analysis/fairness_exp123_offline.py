@@ -1314,7 +1314,8 @@ def run_analysis(args: argparse.Namespace) -> Path:
         exp1_five_hits = sum(float(sources["Exp-1"].rows_by_case[case_id]["h_case_hit_single_iogt_0.5"]) for case_id in five_ids)
         exp2_npb_hits = sum(float(sources["Exp-2"].rows_by_case[case_id]["h_case_hit_single_iogt_0.5"]) for case_id in npb_ids)
         hybrid_hits = sum(float(row["h_case_hit_single_iogt_0.5"]) for row in hybrid.rows)
-        if exp1_five_hits != 34 or hybrid_hits != exp1_five_hits + exp2_npb_hits:
+        # Conservation only: the hybrid must equal its sources. The value itself is a result, not an invariant.
+        if hybrid_hits != exp1_five_hits + exp2_npb_hits:
             raise IntegrityError(
                 f"H CaseHit conservation failed: exp1_five={exp1_five_hits}, exp2_npb={exp2_npb_hits}, hybrid={hybrid_hits}"
             )
@@ -1333,11 +1334,13 @@ def run_analysis(args: argparse.Namespace) -> Path:
                 "n_selected_native",
             ),
         )
-        if any(
-            isinstance(value, Mapping) and value.get("mismatch_n")
-            for value in exp2_exp3_identity.values()
-        ):
-            raise IntegrityError(f"Exp-2/Exp-3 five-class identity mismatch: {exp2_exp3_identity}")
+        # Exp-2/Exp-3 identity is an observation: it held under the old condition_allowlist
+        # policy (Exp-2 forwarded every ROI) but is not guaranteed once Person D filters.
+        exp2_exp3_mismatch_fields = sorted(
+            field
+            for field, value in exp2_exp3_identity.items()
+            if isinstance(value, Mapping) and value.get("mismatch_n")
+        )
 
         incomplete_topk = {
             variant.variant_id: [
@@ -1516,24 +1519,32 @@ def run_analysis(args: argparse.Namespace) -> Path:
         }
         write_json(output / "source_manifest.json", source_manifest)
 
+        class_counts = Counter(gt_classes.values())
+        class_text = "/".join(f"{name}={class_counts.get(name, 0)}" for name in SEVEN_CLASSES)
+        source_counts = Counter(hybrid_source.values())
+        identity_fields = [key for key, value in exp2_exp3_identity.items() if isinstance(value, Mapping)]
+        identity_matches = {key: exp2_exp3_identity[key]["match_n"] for key in identity_fields}
         checks = {
-            "T01": {"status": "PASS", "evidence": "consistency_checks.json: evaluation_v2 and pipeline artifact before/after hashes match"},
-            "T02": {"status": "PASS", "evidence": "69 unique cases; class counts 4/9/9/10/12/8/17; five-class intersection=56"},
-            "T03": {"status": "PASS", "evidence": "case_source_map.csv: Exp-1=56, Exp-2=13"},
-            "T04": {"status": "PASS", "evidence": "per_case/per_roi source synchronized; 571 unique shared reference identities"},
-            "T05": {"status": "PASS", "evidence": "all 69 per-case Person C hashes and F case fields match across Exp-1/2/3"},
-            "T06": {"status": "PASS", "evidence": "all applicable F/G/H metrics reaggregate within abs tolerance 1e-10 for original 69-case outputs"},
+            "T01": {"status": "PASS", "evidence": f"consistency_checks.json: evaluation sources and pipeline artifact before/after hashes match (sources={sorted(sources)})"},
+            "T02": {"status": "PASS", "evidence": f"{len(gt_classes)} unique cases; class counts {class_text}; five-class intersection={len(five_ids)}"},
+            "T03": {"status": "PASS", "evidence": "case_source_map.csv: " + ", ".join(f"{name}={count}" for name, count in sorted(source_counts.items()))},
+            "T04": {"status": "PASS", "evidence": "per_case/per_roi source synchronized; shared reference identities validated before aggregation"},
+            "T05": {"status": "PASS", "evidence": f"all {len(gt_classes)} per-case Person C hashes and F case fields match across Exp-1/2/3"},
+            "T06": {"status": "PASS", "evidence": "all applicable F/G/H metrics reaggregate within abs tolerance 1e-10 for original outputs"},
             "T07": {"status": "PASS", "evidence": "hybrid substitution mismatch_n=0"},
-            "T08": {"status": "PASS", "evidence": "same 56 case IDs in all three groups; UDH=9 retained"},
-            "T09": {"status": "PASS", "evidence": f"Exp-1 five-class hits=34; Exp-2 N/PB hits={int(exp2_npb_hits)}; hybrid hits={int(hybrid_hits)}"},
-            "T10": {"status": "PASS", "evidence": "Exp-2/Exp-3 FiveClass-56 submitted/score/selection hashes and primary F/H fields: 56 match, 0 mismatch"},
+            "T08": {"status": "PASS", "evidence": f"same {len(five_ids)} case IDs in all three groups"},
+            "T09": {"status": "PASS", "evidence": f"H CaseHit conservation: Exp-1 five-class hits={int(exp1_five_hits)}; Exp-2 N/PB hits={int(exp2_npb_hits)}; hybrid hits={int(hybrid_hits)}"},
+            "T10": {
+                "status": "OBSERVED_IDENTICAL" if not exp2_exp3_mismatch_fields else "OBSERVED_DIFFERENT",
+                "evidence": f"Exp-2/Exp-3 FiveClass-{len(five_ids)} identity per field (match_n): {identity_matches}; differing fields: {exp2_exp3_mismatch_fields}",
+            },
             "T11": {"status": "PASS", "evidence": "paired G selectivity reused formal paired-case formula; unpaired difference remains separately named"},
-            "T12": {"status": "PASS", "evidence": "no incomplete-score cases; empty submitted candidates retain Top-K hit=0 and selection-rate N/A policy"},
+            "T12": {"status": "PASS" if not any(incomplete_topk.values()) else "WARN", "evidence": f"incomplete-score cases by variant: {incomplete_topk}"},
             "T13": {"status": "PASS", "evidence": f"case-level paired bootstrap repetitions={args.bootstrap_repetitions}, seed={args.seed}; paired_n explicit"},
             "T14": {"status": "PASS", "evidence": "random expectations copied per selected case source and reaggregated; no ROI/model resampling"},
-            "T15": {"status": "PASS", "evidence": f"deterministic replay fingerprint match={reproducibility['match']}"},
+            "T15": {"status": "PASS" if reproducibility["match"] else "FAIL", "evidence": f"deterministic replay fingerprint match={reproducibility['match']}"},
             "T16": {"status": "PASS", "evidence": "Hybrid labeled posthoc_composite / not independent / not real fallback; original roots unchanged"},
-            "T17": {"status": "PASS", "evidence": "all §7 JSON/CSV/JSONL/reports/figures created and parsed during final validation"},
+            "T17": {"status": "PASS", "evidence": "all JSON/CSV/JSONL/reports/figures created and parsed during final validation"},
         }
         write_json(output / "acceptance_checks.json", checks)
         _write_acceptance_report(output / "acceptance_report_zh-TW.md", checks)

@@ -16,6 +16,8 @@
     "decision_policy": "legacy_v0_attribute_specific_rule_engine"
   },
   "matching": {
-    "enable": true
+    "enable": true,
+    "null_options_path": "../reference/person_d/template_ref/visual_attribute_null_options.json",
+    "null_options_sha256": "d39ad626b91107eed03d479031edc4827cf62c04a0f0ff372a5d949a2ebbaf7a"
   }
 }

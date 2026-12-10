@@ -29,7 +29,7 @@ class MatchingFilterTest(unittest.TestCase):
         }
 
     def test_policy_name(self) -> None:
-        self.assertEqual(POLICY, "any_positive_condition_hit")
+        self.assertEqual(POLICY, "positive_non_null_condition_hit")
 
     def test_any_positive_hit_selects_and_must_false_does_not_veto(self) -> None:
         for positive in ("Required", "Other"):
@@ -38,7 +38,7 @@ class MatchingFilterTest(unittest.TestCase):
                 self.criteria,
             )
             self.assertTrue(hits["selected"])
-            self.assertEqual(hits["reason"], "positive_condition_hit")
+            self.assertEqual(hits["reason"], "positive_non_null_hit")
             self.assertEqual(hits["n_positive_hits"], 1)
             self.assertEqual(hits["n_must_false_hits"], 1)
             self.assertEqual(hits["score"], 0.5)
@@ -104,6 +104,90 @@ class MatchingFilterTest(unittest.TestCase):
         self.assertFalse(hits["selected"])
         self.assertEqual(hits["score"], 0.0)
 
+
+
+class NullOptionRuleTest(unittest.TestCase):
+    """person_d 2.4.0: positive hits on null (exclusion-type) options do not select."""
+
+    def setUp(self) -> None:
+        self.null_options = {"Cat": {"Necrosis": ["Absent"], "Atypia": ["Absent"]}}
+
+    def criteria(self, dx_result: str) -> dict:
+        return {
+            "DxResult": dx_result,
+            "visualAttrs": {
+                "Cat": {
+                    "Necrosis": {"conditions": {"Absent": "Must_True", "Comedo": "Must_False"}},
+                    "Atypia": {"conditions": {"Absent": "High_Possibly_True", "Severe": "Low_Possibly_True"}},
+                }
+            },
+        }
+
+    def test_only_null_positive_hits_reject(self) -> None:
+        hits = evaluate_condition_hits(
+            {"Cat": {"Necrosis": ["Absent"], "Atypia": ["Absent"]}},
+            self.criteria("Invasive Carcinoma(IC)"),
+            self.null_options,
+        )
+        self.assertFalse(hits["selected"])
+        self.assertEqual(hits["reason"], "only_null_option_positive_hits")
+        self.assertEqual(hits["n_positive_null_hits"], 2)
+        self.assertEqual(hits["n_positive_non_null_hits"], 0)
+        self.assertEqual(hits["n_positive_hits"], 2)
+        self.assertEqual(hits["score"], 0.0)
+
+    def test_non_null_positive_hit_selects_even_with_null_hits(self) -> None:
+        hits = evaluate_condition_hits(
+            {"Cat": {"Necrosis": ["Absent"], "Atypia": ["Severe"]}},
+            self.criteria("Invasive Carcinoma(IC)"),
+            self.null_options,
+        )
+        self.assertTrue(hits["selected"])
+        self.assertEqual(hits["reason"], "positive_non_null_hit")
+        self.assertEqual(hits["score"], 0.5)
+        self.assertFalse(hits["null_exempt"])
+
+    def test_normal_criteria_are_exempt(self) -> None:
+        for dx_result in ("Normal(N)", "Normal Tissue(N)"):
+            hits = evaluate_condition_hits(
+                {"Cat": {"Necrosis": ["Absent"], "Atypia": ["Absent"]}},
+                self.criteria(dx_result),
+                self.null_options,
+            )
+            self.assertTrue(hits["selected"], dx_result)
+            self.assertTrue(hits["null_exempt"])
+            self.assertEqual(hits["reason"], "normal_exempt_positive_hit")
+            self.assertEqual(hits["score"], 1.0)
+
+    def test_must_false_still_never_vetoes(self) -> None:
+        hits = evaluate_condition_hits(
+            {"Cat": {"Necrosis": ["Comedo"], "Atypia": ["Severe"]}},
+            self.criteria("Ductal Carcinoma in Situ(DCIS)"),
+            self.null_options,
+        )
+        self.assertTrue(hits["selected"])
+        self.assertEqual(hits["n_must_false_hits"], 1)
+
+    def test_without_null_options_reproduces_any_positive_rule(self) -> None:
+        hits = evaluate_condition_hits(
+            {"Cat": {"Necrosis": ["Absent"]}}, self.criteria("Invasive Carcinoma(IC)")
+        )
+        self.assertTrue(hits["selected"])
+
+    def test_production_reference_loads_and_matches_hash(self) -> None:
+        import json
+        from pathlib import Path
+
+        from components.person_d.matching_filter import load_null_options
+
+        config = json.loads(
+            (Path(__file__).resolve().parents[1] / "configs" / "native.json").read_text(encoding="utf-8")
+        )
+        null_options, provenance = load_null_options(config["matching"])
+        self.assertEqual(null_options["Special_Features"]["Necrosis"], ["Absent"])
+        self.assertEqual(null_options["Cellular_and_Nuclear"]["Cell_Pleomorphism"], [])
+        self.assertEqual(sum(len(v) for f in null_options.values() for v in f.values()), 14)
+        self.assertEqual(len(provenance["sha256"]), 64)
 
 if __name__ == "__main__":
     unittest.main()

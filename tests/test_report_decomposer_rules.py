@@ -150,6 +150,22 @@ class RuleReportDecomposerTests(unittest.TestCase):
             ["synthetic-he"], records["Histologic_Type"]["referenceWSI"]
         )
         self.assertEqual(["synthetic-er"], records["ER_status"]["referenceWSI"])
+        self.assertEqual("matched", records["Histologic_Type"]["referenceWSI_status"])
+
+    def test_empty_reference_wsi_records_its_all_wsi_fallback(self) -> None:
+        from components.person_a.report_decompose import _reference_wsi_status
+
+        case = {"tissue_blocks": [{"block_id": "A", "stains": [{"stain_id": "he", "stain_type": "HE"}]}]}
+        he = {"referenceType": ["HE"]}
+        self.assertEqual("matched", _reference_wsi_status({"referenceBlock": "A"}, case, he, ["he"]))
+        self.assertEqual(
+            "no_stated_block_match_all_wsi",
+            _reference_wsi_status({"referenceBlock": "Z"}, case, he, []),
+        )
+        self.assertEqual(
+            "no_reference_type_match_all_wsi",
+            _reference_wsi_status({"referenceBlock": None}, case, {"referenceType": ["ER"]}, []),
+        )
 
     def test_cgmh_uses_lab19_dx_micro_and_addendum_rules(self) -> None:
         report = (

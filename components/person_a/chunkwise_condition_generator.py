@@ -47,7 +47,18 @@ SYSTEM_PROMPT = (
 
 
 class ChunkwiseConditionGenerationError(ValueError):
-    """Raised when chunkwise condition generation cannot produce a valid result."""
+    """Raised when chunkwise condition generation cannot produce a valid result.
+
+    Configuration/asset errors (head, template or backbone mismatch) use this class and
+    must stop the whole run.
+    """
+
+
+class ChunkReadoutMarkerError(ChunkwiseConditionGenerationError):
+    """One chunk's prompt does not tokenize to the expected readout markers.
+
+    This is the only case-local generation failure; pipelines may skip the case.
+    """
 
 
 def load_head_config(head_path: str | Path, *, integrity_mode: str = "enforce") -> tuple[dict[str, Any], dict[str, Any]]:
@@ -241,7 +252,7 @@ class ChunkwiseConditionGenerator:
         ids = self.tokenizer(text, add_special_tokens=False, return_tensors="pt")["input_ids"].to(self.device)
         markers = (ids[0] == self.marker_id).nonzero().flatten()
         if len(markers) != len(self.option_keys):
-            raise ChunkwiseConditionGenerationError(
+            raise ChunkReadoutMarkerError(
                 f"Chunk {chunk.get('chunk_id')!r}: expected {len(self.option_keys)} readout markers, "
                 f"found {len(markers)}"
             )

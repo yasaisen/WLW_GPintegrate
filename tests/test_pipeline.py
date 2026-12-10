@@ -567,13 +567,24 @@ class ContractExamplePipelineTest(unittest.TestCase):
             output=(
                 "Traceback\n"
                 "components.person_a.chunkwise_condition_generator."
-                "ChunkwiseConditionGenerationError: marker mismatch\n"
+                "ChunkReadoutMarkerError: marker mismatch\n"
             ),
         )
 
         self.assertEqual(
-            ("ChunkwiseConditionGenerationError", "marker mismatch"),
+            ("ChunkReadoutMarkerError", "marker mismatch"),
             run_pipeline._skippable_case_error("query_generation", error),
+        )
+        config_error = subprocess.CalledProcessError(
+            1,
+            ["python", "-m", "components.person_a.query_generation"],
+            output=(
+                "components.person_a.chunkwise_condition_generator."
+                "ChunkwiseConditionGenerationError: Head option order differs\n"
+            ),
+        )
+        self.assertIsNone(
+            run_pipeline._skippable_case_error("query_generation", config_error)
         )
         self.assertIsNone(
             run_pipeline._skippable_case_error("knowledge_retrieval", error)
@@ -627,7 +638,7 @@ class ContractExamplePipelineTest(unittest.TestCase):
                         ["python", "-m", "components.person_a.query_generation"],
                         output=(
                             "components.person_a.chunkwise_condition_generator."
-                            "ChunkwiseConditionGenerationError: marker mismatch\n"
+                            "ChunkReadoutMarkerError: marker mismatch\n"
                         ),
                     )
                 return {"stage": stage, "elapsed_seconds": 0.01}
@@ -1129,6 +1140,35 @@ class ContractExamplePipelineTest(unittest.TestCase):
             )
             self.assertEqual("bfloat16", e_manifest["model_dtype"])
             self.assertEqual("case-001", e_manifest["completed_cases"][0]["case_id"])
+            self.assertTrue(e_manifest["all_handoff_cases_completed"])
+            self.assertEqual("finished", e_manifest["run_state"])
+
+            # Nothing left to resume once every handed-off case is recorded.
+            with (
+                patch.object(sys, "argv", [*argv, "--resume"]),
+                patch.object(run_pipeline, "run_component", side_effect=fake_run_clee) as resumed,
+                redirect_stdout(io.StringIO()),
+            ):
+                run_Epipeline_SIF.main()
+            resumed.assert_not_called()
+
+            # Simulate an interrupted run: I exists on disk but is not recorded.
+            (passing_root / "E_run_manifest.json").unlink()
+            self.assertTrue(i_path.exists())
+            with self.assertRaises(FileExistsError):
+                with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()):
+                    run_Epipeline_SIF.main()
+            with (
+                patch.object(sys, "argv", [*argv, "--resume"]),
+                patch.object(run_pipeline, "run_component", side_effect=fake_run_clee) as resumed,
+                redirect_stdout(io.StringIO()),
+            ):
+                run_Epipeline_SIF.main()
+            resumed.assert_called_once()
+            self.assertEqual(1, len(list(case_root.glob("I_selected_rois.json.orphan-*"))))
+            e_manifest = json.loads((passing_root / "E_run_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(["case-001"], [item["case_id"] for item in e_manifest["completed_cases"]])
+            self.assertTrue(e_manifest["all_handoff_cases_completed"])
 
     def test_full_pipeline_passes_d_and_h_without_running_person_e(self) -> None:
         source = json.loads(FIXTURE.read_text(encoding="utf-8"))

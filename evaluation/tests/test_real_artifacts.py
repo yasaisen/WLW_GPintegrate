@@ -43,34 +43,39 @@ def test_bracs_reference_is_69_cases_and_571_rois() -> None:
     assert all(roi["level0_info"].get("coords_seg") for roi in rois)
 
 
-def test_exp4_partial_failures_remain_in_manifest() -> None:
-    for k in (5, 7):
-        manifest = json.loads((RUN / f"ABpipeline_chunk{k}/run_manifest.json").read_text(encoding="utf-8"))
-        assert len(manifest["completed_cases"]) == 5
-        assert len(manifest["skipped_cases"]) == 2
-        assert {item["failed_stage"] for item in manifest["skipped_cases"]} == {"query_generation"}
+EXP4_ROOTS = {k: RUN / f"lab25check_ABpipeline_chunk{k}" for k in (3, 5, 7)}
 
 
-def test_exp4_retrieval_is_evaluated_independently_from_generation() -> None:
-    result = evaluate_retrieval_and_conditions(
-        run_roots={k: RUN / f"ABpipeline_chunk{k}" for k in (3, 5, 7)},
+def test_exp4_manifests_complete_seven_classes() -> None:
+    for root in EXP4_ROOTS.values():
+        manifest = json.loads((root / "run_manifest.json").read_text(encoding="utf-8"))
+        assert len(manifest["completed_cases"]) == 7
+        assert manifest["skipped_cases"] == []
+
+
+def _exp4(accept: bool):
+    return evaluate_retrieval_and_conditions(
+        run_roots=EXP4_ROOTS,
         mapping_table_path=ANALYSIS / "Histologic_Type_mappingTable.json",
         criteria_reference_path=ANALYSIS / "[typeLevel]visualAttrs_v1.2.1_2603241656.json",
         judgments_path=ANALYSIS / "retrieval_judgments_v3.json",
+        accept_unverified_judgments=accept,
     )
-    rows = {(row["diagnosis"], row["k"]): row for row in result["per_query"]}
-    for diagnosis in ("DCIS", "IC"):
-        representative_ids = {rows[(diagnosis, k)]["case_id"] for k in (3, 5, 7)}
-        assert len(representative_ids) == 1
-        for k in (5, 7):
-            row = rows[(diagnosis, k)]
-            assert row["retrieved_n"] == k
-            assert row["retrieval_status"] == "missing_judgment"
-            assert row["generation_status"] == "failed"
-    metrics = result["summary"]["metrics"]
+
+
+def test_exp4_content_metrics_are_gated_unless_unverified_release_is_explicit() -> None:
+    gated = _exp4(False)
+    rows = {(row["diagnosis"], row["k"]): row for row in gated["per_query"]}
+    assert rows[("N", 3)]["retrieval_status"] == "not_applicable"
+    for k in (3, 5, 7):
+        assert rows[("IC", k)]["retrieved_n"] == k
+    metrics = gated["summary"]["metrics"]
     assert metrics["B.hit_at_3"]["value"] is None
-    assert metrics["B.hit_at_3"]["null_reason"] == "incomplete_query_judgment_or_failed_retrieval"
-    assert metrics["B.strong_relevant_chunk_count_at_3"]["value"] is None
+    assert metrics["B.hit_at_3"]["null_reason"] == "relevance_judgments_not_human_verified"
+    assert gated["summary"]["judgment_status"]["content_metric_release_mode"] == "withheld_until_verified"
+    released = _exp4(True)
+    assert released["summary"]["metrics"]["B.hit_at_3"]["value"] is not None
+    assert released["summary"]["judgment_status"]["content_metric_release_mode"] == "accepted_unverified_judgments"
     for k in (3, 5, 7):
         assert f"C.must_recall_at_{k}" in metrics
         assert f"C.polarity_conflict_rate_at_{k}" in metrics
@@ -87,16 +92,18 @@ def test_retrieval_judgments_use_stable_hash_keys_and_are_not_human_verified() -
 
 def test_exp6_excludes_unverified_pseudo_references_and_reports_macro_views() -> None:
     result = evaluate_visual_attribute_extraction(
-        golden_run_root=RUN / "Dpipeline/goldenDataset_cleaned_v1.0_2603271640",
-        bracs_run_root=RUN / "Dpipeline/metadata_dynamicMPP_BRACStest__v2.2_2607241501",
+        golden_run_root=RUN / "Dpipeline_v13/goldenDataset_cleaned_v1.0_2603271640",
+        bracs_run_root=RUN / "Dpipeline_v13/metadata_dynamicMPP_BRACStest__v2.2_2607241501",
         golden_reference_path=ANALYSIS / "goldenDataset_cleaned_v1.0_2603271640.json",
         bracs_reference_path=ANALYSIS / "[metadata]dynamicMPP[BRACStest]_v2.2_2607241501.json",
-        label_map_path=LAB / "reference/person_d/template_ref/criteria_label_map.json",
     )
     metrics = result["summary"]["metrics"]
     assert result["summary"]["status_counts"]["reference_unverified"] == 225
-    assert metrics["I.consensus_any_hit"]["eligible_n"] == 13479
+    # CONCH-only artifacts: consensus is unavailable, the CONCH ranking covers every determinate field.
+    assert metrics["I.consensus_any_hit"]["value"] is None
+    assert metrics["I.conch_hit_at_1"]["eligible_n"] == 13479
     assert metrics["I.consensus_top1_hit"]["value"] is None
+    assert metrics["I.missing_prediction_fields"]["value"] == 0
     for code in ("D", "I"):
         assert f"{code}.set_f1_observed_field_macro" in metrics
         assert f"{code}.set_f1_attribute_macro" in metrics

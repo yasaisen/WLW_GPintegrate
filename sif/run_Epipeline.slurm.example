@@ -32,7 +32,7 @@ reference_root="$(realpath ../reference)"
 run_root="$(realpath ../run)"
 passing_result="${WLW_PASSING_RESULT_PATH:-$run_root/output/pipeline-for-hpc}"
 data_prefix="/work/misaka13/datasets"
-person_e_sif="${WLW_SIF_PERSON_E:-$WLW_SIF_DIR/wlw-person-e_1.2.0.sif}"
+person_e_sif="${WLW_SIF_PERSON_E:-$WLW_SIF_DIR/wlw-person-e_1.2.2.sif}"
 
 test -d "$reference_root"
 test -d "$reference_root/person_e"
@@ -52,7 +52,7 @@ nvidia-smi
 
 echo "===== SIF checksums ====="
 expected_person_e_sha="$(
-  awk '$2 == "wlw-person-e_1.2.0.sif" {print $1}' \
+  awk '$2 == "wlw-person-e_1.2.2.sif" {print $1}' \
     "$WLW_SIF_DIR/SHA256SUMS"
 )"
 test -n "$expected_person_e_sha"

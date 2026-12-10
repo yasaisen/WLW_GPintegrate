@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from contracts.imaging import to_rgb_on_white
 from contracts.paths import (
     REFERENCE_ROOT,
     RUN_ROOT,
@@ -47,7 +48,7 @@ from contracts.runtime import validate_artifact
 
 DEFAULT_ARTIFACTS = RUN_ROOT / "output" / "Dpipeline"
 DEFAULT_CONFIG = ROOT / "components/person_d/configs/native.extraction_eval.json"
-DEFAULT_DOCKER_IMAGE = "wlw/person-d:2.3.1-lab24-production"
+DEFAULT_DOCKER_IMAGE = "wlw/person-d:2.4.0-lab24-production"
 LOGS = RUN_ROOT / "logs"
 ADAPTER_PRODUCER = "pipeline/person-d-roi-input-adapter:2.0.0"
 SELECTION_REASON = "external_roi_supplied_for_visual_attribute_extraction"
@@ -625,7 +626,7 @@ class DirectCropReader:
                         f"{source.size[0]} x {source.size[1]} px, but the adapted "
                         f"main_info.roi_wh is {target_size[0]} x {target_size[1]}"
                     )
-                image = source.convert("RGB")
+                image = to_rgb_on_white(source)
                 image.load()
                 return image
         except ValueError:

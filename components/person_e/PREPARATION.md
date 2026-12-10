@@ -279,7 +279,7 @@ non-zero exit，不得寫出部分 I。
 
 目前 component manifest 的正式需求為：
 
-- Component version：`1.2.0`
+- Component version：`1.2.2`
 - Python：`3.10`
 - CUDA runtime：`11.8`
 - GPU：必要，至少 1 張
@@ -293,7 +293,7 @@ non-zero exit，不得寫出部分 I。
 ```bash
 docker build --no-cache \
   -f components/person_e/Dockerfile \
-  -t wlw/person-e:1.2.0 .
+  -t wlw/person-e:1.2.2 .
 ```
 
 clean-machine 測試需包含 fixture CPU path 與 native GPU path。Docker build 不得下載私有模型或 checkpoint；

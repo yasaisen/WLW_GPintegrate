@@ -88,7 +88,8 @@ def _summary_figure(path: Path, summary: Mapping[str, Any]) -> None:
         (name, item.get("value"))
         for name, item in metrics.items()
         if isinstance(item, Mapping) and isinstance(item.get("value"), (int, float)) and item.get("unit") == "fraction"
-    ][:20]
+    ]
+    # Plot every fraction metric (previously the first 20 only, which hid H CaseHit/Top-K metrics).
     if not entries:
         path.with_suffix(".txt").write_text("沒有可繪製的 fraction 指標。\n", encoding="utf-8")
         return
@@ -149,6 +150,12 @@ def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str
                 "- Random baseline 同時列出條件化 case-ratio 與 aggregate hit-rate ratio，解讀時須依指標名稱區分。",
             ]
         )
+        clee_mode = summary.get("clee_run_mode") or {}
+        if clee_mode.get("provisional"):
+            lines.append(
+                f"- **暫定結果**：CLEE 實際設定 {clee_mode.get('effective')} 不是正式設定 {clee_mode.get('official')}"
+                "（例如本機單卡 context 8／SDPA），H 與 CaseHit／Top-K 只能確認流程可跑通，不可與 HPC 結果比較。",
+            )
         if experiment == "Exp-2":
             lines.append("- 本實驗使用固定 type-level reference conditions，屬於帶 reference intervention 的 ablation。")
         if experiment == "Exp-3":
@@ -157,7 +164,8 @@ def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str
         judgment = summary.get("judgment_status", {})
         lines.extend(
             [
-                f"- Relevance judgment `human_verified={judgment.get('human_verified')}`；目前內容指標僅能依該狀態解讀。",
+                f"- Relevance judgment `human_verified={judgment.get('human_verified')}`，內容指標發布模式 `{judgment.get('content_metric_release_mode')}`"
+                + ("（judgment 為規則初評、未經人工核可，內容指標只能作為暫定參考）。" if judgment.get('content_metric_release_mode') == 'accepted_unverified_judgments' else "；目前內容指標僅能依該狀態解讀。"),
                 "- 評估七類（N、PB、UDH、FEA、ADH、DCIS、IC）。N 依設計沒有文獻檢索，B 標為 `not_applicable`；B 的 macro 只計有檢索的六類。",
                 "- `missing_judgment` 不會自動當 Grade 0；任一有檢索的主查詢不完整時，macro Content Hit/MRR/nDCG 為 N/A。",
                 "- C 的主要 macro 為七類；`_model_generated` 排除直接複製 reference 的 criteria（N 的 typeLevel 預設與 reference 完全相同，會灌高分數）；`_five_class` 為舊版五類，可與先前結果比較。",
@@ -189,6 +197,35 @@ def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str
                     else "- Consensus 沒有排序，故只發布 any-hit；consensus Top-1 為 N/A。"
                 ),
                 "- Missing、abstention、reference_unverified 與 unsupported label 分開計數。",
+            ]
+        )
+    elif experiment == "Exp-7":
+        parity = summary.get("h_parity", {})
+        lines.extend(
+            [
+                f"- Production policy：`{summary.get('production_policy')}`；同一份 J／G 上離線套用其他 policy，CLEE 未重跑，故只比較 G 階段。",
+                f"- Production policy 重算與 H artifact 的一致性檢查：{parity}（不一致的 case 會被標為 invalid_artifact）。",
+                "- `no_filter` 是對照組（G = 所有可評估的 F 候選），`strict_must_true_and_must_false` 是 person_d 2.3.0 舊規則，`any_positive_condition_hit` 是 2.3.1–2.3.2 規則。",
+                "- 候選規則：`positive_non_normal_condition_hit`（b，所有 normal 選項皆不作為選入證據）與 `tiered_normal_condition_hit`（c，normal 非虛無選項需 MT/HPT 才算）；兩者 Normal(N) 例外，均為離線比較，非 production。",
+                f"- Production 虛無選項（null options）reference SHA-256：`{summary.get('production_null_options_sha256')}`；只命中虛無選項的 ROI 不選入，Normal(N) 條件例外。",
+                "- Score threshold 曲線只是對 production score 的離線描述，不代表正式 selection policy。",
+                "- CER 與 selectivity 皆為與已標註 reference 的幾何一致性，不是臨床正確率。",
+            ]
+        )
+    elif experiment == "Exp-8":
+        lines.extend(
+            [
+                "- Replicate：同一演算法重複執行的 J 應完全一致；label agreement < 1 或分數差 > 數值誤差即代表不可重現。",
+                "- MPP variant：Golden 圖片多數缺 MPP（預設補 1.0）；各 variant 只改變補值，比較抽取結果對 MPP 假設的敏感度。",
+                "- MPP 差異以 image 為單位做 paired bootstrap；golden 標註稀疏，未列出的標籤不視為陰性。",
+            ]
+        )
+    elif experiment == "Exp-9":
+        lines.extend(
+            [
+                "- 時間取自 runner manifest 記錄的各 stage elapsed_seconds，含容器啟動與模型載入，不是純推論時間。",
+                "- 不同機台（本機 RTX 4090 vs HPC）與不同 CLEE 設定（context 8／SDPA vs 500／PP4／FA3）的時間不可直接比較。",
+                "- `passed_to_hpc_pending` 表示 HPC CLEE 尚未完成，不可視為成功案例。",
             ]
         )
     errors = result.get("errors", [])

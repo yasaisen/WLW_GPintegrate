@@ -1,6 +1,15 @@
 # Person A: Report Decompose and Query Generation
 
-Component version: `0.11.0`
+Component version: `0.11.2`
+
+0.11.2 (report_decompose producer `person-a/report-decompose:0.10.1`; query generation unchanged,
+producer stays `person-a/query-generation:0.11.1`): every DxItem record carries
+`referenceWSI_status` (`matched`, `no_stated_block_match_all_wsi`, `no_reference_type_match_all_wsi`).
+An empty `referenceWSI` means "every WSI" downstream; the status and a warning log line make that
+fallback visible. referenceWSI values themselves are unchanged.
+
+0.11.1: only a per-chunk readout-marker mismatch (`ChunkReadoutMarkerError`) is a
+case-local, skippable query-generation failure; head/template/backbone mismatches now stop the run.
 
 ## Interfaces
 
@@ -136,7 +145,7 @@ Build from the repository root:
 ```bash
 docker build \
   -f components/person_a/Dockerfile \
-  -t wlw/person-a:0.11.0-lab25-production .
+  -t wlw/person-a:0.11.2-lab25-production .
 ```
 
 The default image entrypoint is `report_decompose`:
@@ -145,7 +154,7 @@ The default image entrypoint is `report_decompose`:
 docker run --rm --network none \
   -v "$(pwd)/../reference:/reference:ro" \
   -v "$(pwd)/../run:/run" \
-  wlw/person-a:0.11.0-lab25-production \
+  wlw/person-a:0.11.2-lab25-production \
   --input /run/input/pipeline/case-001.json \
   --output /run/output/work/D_dx_pairs.json \
   --config /app/components/person_a/configs/report_decompose.default.json

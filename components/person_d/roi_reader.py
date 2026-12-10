@@ -10,6 +10,7 @@ from typing import Any, Callable, Mapping
 
 from PIL import Image
 
+from contracts.imaging import to_rgb_on_white
 from contracts.paths import resolve_run_path
 
 
@@ -73,7 +74,7 @@ def read_wsi_roi(
     source_size = (math.ceil(width / downsample), math.ceil(height / downsample))
     rgba = slide.read_region((x, y), level, source_size)
     try:
-        image = rgba.convert("RGB")
+        image = to_rgb_on_white(rgba)
     finally:
         rgba.close()
     if image.size != target:
@@ -118,7 +119,7 @@ class ROIImageReader:
                     raise ValueError(
                         f"ROI {roi['roi_id']} crop is {source.size}, expected {target}"
                     )
-                image = source.convert("RGB")
+                image = to_rgb_on_white(source)
                 image.load()
                 return ReadROI(image, roi["main_info"]["mpp"])
 

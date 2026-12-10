@@ -338,7 +338,18 @@ def main() -> None:
         dest="case_ids",
         help="run only this handed-off case_id; repeat to select multiple cases",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help=(
+            "run every handed-off case not yet recorded in E_run_manifest.json; "
+            "an I artifact left by an interrupted run without a manifest record "
+            "is moved aside (*.orphan-<UTC>) and recomputed"
+        ),
+    )
     args = parser.parse_args()
+    if args.resume and args.case_ids:
+        parser.error("--resume selects cases itself; do not combine it with --case-id")
 
     passing_root = resolve_run_path(args.load_passing_result_path)
     if not passing_root.is_dir():
@@ -350,12 +361,22 @@ def main() -> None:
         args.data_prefix_path
     )
     requested = set(args.case_ids or [])
+    if args.resume:
+        requested = _resume_selection(passing_root)
+        if not requested:
+            print("All handed-off cases are already recorded in E_run_manifest.json; nothing to resume.")
+            return
     handoff, runtime_config, cases = _validate_handoff(
         passing_root,
         data_prefix_path,
         requested if requested else None,
     )
 
+    cases_all_ids = {
+        str(item.get("case_id"))
+        for item in handoff.get("cases", [])
+        if isinstance(item, Mapping)
+    }
     known = {case["case_id"] for case in cases}
     unknown = requested - known
     if unknown:
@@ -507,7 +528,50 @@ def main() -> None:
                     "elapsed_seconds": record["elapsed_seconds"],
                 }
             )
+            _write_output_manifest(
+                output_manifest_path,
+                handoff=handoff,
+                data_prefix_path=data_prefix_path,
+                log_path=log_path,
+                prior_log_paths=prior_log_paths,
+                completed_cases=[*prior_completed_cases, *completed_cases],
+                executions=[*prior_executions, *executions],
+                handoff_case_count=len(cases_all_ids),
+                final=False,
+            )
 
+    _write_output_manifest(
+        output_manifest_path,
+        handoff=handoff,
+        data_prefix_path=data_prefix_path,
+        log_path=log_path,
+        prior_log_paths=prior_log_paths,
+        completed_cases=[*prior_completed_cases, *completed_cases],
+        executions=[*prior_executions, *executions],
+        handoff_case_count=len(cases_all_ids),
+        final=True,
+    )
+    print(
+        f"\nPerson E SIF pipeline complete: {len(completed_cases)} completed. "
+        f"Manifest: {output_manifest_path}\nLog: {log_path}"
+    )
+
+
+def _write_output_manifest(
+    output_manifest_path: Path,
+    *,
+    handoff: Mapping[str, Any],
+    data_prefix_path: Path,
+    log_path: Path,
+    prior_log_paths: list[str],
+    completed_cases: list[dict[str, Any]],
+    executions: list[dict[str, Any]],
+    handoff_case_count: int,
+    final: bool,
+) -> None:
+    """Persist progress after every case so an interrupted run never orphans finished I files."""
+
+    recorded = {item.get("case_id") for item in completed_cases if isinstance(item, Mapping)}
     output_manifest = {
         "pipeline": "person-e-hpc-resume",
         "executor": "sif",
@@ -520,18 +584,54 @@ def main() -> None:
         "model_dtype": "bfloat16",
         "log_path": sibling_logical_path(log_path),
         "log_paths": [*prior_log_paths, sibling_logical_path(log_path)],
-        "completed_cases": [*prior_completed_cases, *completed_cases],
-        "executions": [*prior_executions, *executions],
-        "completed_utc": datetime.now(timezone.utc).isoformat(),
+        "completed_cases": completed_cases,
+        "executions": executions,
+        "handoff_case_count": handoff_case_count,
+        "all_handoff_cases_completed": len(recorded) == handoff_case_count,
+        "run_state": "finished" if final else "in_progress",
+        "updated_utc": datetime.now(timezone.utc).isoformat(),
     }
-    output_manifest_path.write_text(
+    if final:
+        output_manifest["completed_utc"] = output_manifest["updated_utc"]
+    temporary = output_manifest_path.with_suffix(".json.tmp")
+    temporary.write_text(
         json.dumps(output_manifest, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    print(
-        f"\nPerson E SIF pipeline complete: {len(completed_cases)} completed. "
-        f"Manifest: {output_manifest_path}\nLog: {log_path}"
-    )
+    temporary.replace(output_manifest_path)
+
+
+def _resume_selection(passing_root: Path) -> set[str]:
+    """Handed-off cases missing from E_run_manifest.json; move aside unrecorded I files."""
+
+    handoff = _load_object(passing_root / HANDOFF_FILENAME, "CLEE handoff")
+    raw_cases = handoff.get("cases")
+    if not isinstance(raw_cases, list):
+        raise ValueError("CLEE handoff must contain a case list")
+    manifest_path = passing_root / OUTPUT_MANIFEST_FILENAME
+    recorded: set[str] = set()
+    if manifest_path.is_file():
+        manifest = _load_object(manifest_path, "Existing Person E run manifest")
+        recorded = {
+            str(item.get("case_id"))
+            for item in manifest.get("completed_cases", [])
+            if isinstance(item, Mapping)
+        }
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    pending: set[str] = set()
+    for raw_case in raw_cases:
+        if not isinstance(raw_case, Mapping) or not isinstance(raw_case.get("case_id"), str):
+            raise ValueError("CLEE handoff contains an invalid case entry")
+        case_id = raw_case["case_id"]
+        if case_id in recorded:
+            continue
+        pending.add(case_id)
+        i_path = _relative_path(passing_root, raw_case.get("i_artifact"), f"case {case_id} I artifact")
+        if i_path.exists():
+            orphan = i_path.with_name(f"{i_path.name}.orphan-{stamp}")
+            i_path.replace(orphan)
+            print(f"Moved unrecorded Person E artifact aside: {orphan}")
+    return pending
 
 
 if __name__ == "__main__":

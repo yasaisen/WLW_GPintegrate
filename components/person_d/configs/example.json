@@ -2,6 +2,8 @@
   "component_version": "person-d/conch-sliding-window:2.0.0-example",
   "mode": "example",
   "matching": {
-    "enable": true
+    "enable": true,
+    "null_options_path": "../reference/person_d/template_ref/visual_attribute_null_options.json",
+    "null_options_sha256": "d39ad626b91107eed03d479031edc4827cf62c04a0f0ff372a5d949a2ebbaf7a"
   }
 }

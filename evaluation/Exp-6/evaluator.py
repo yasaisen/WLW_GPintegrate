@@ -17,7 +17,7 @@ def main() -> None:
     parser.add_argument("--bracs-roi-run-root", required=True)
     parser.add_argument("--golden-ref", required=True)
     parser.add_argument("--bracs-ref", required=True)
-    parser.add_argument("--label-map", default=str(REPO_ROOT.parent / "reference/person_d/template_ref/criteria_label_map.json"))
+    parser.add_argument("--label-map", default=None, help="deprecated legacy alias map; default: none (exact, then case-folded labels)")
     parser.add_argument("--output-dir", required=True)
     args = parser.parse_args()
     run_exp6(

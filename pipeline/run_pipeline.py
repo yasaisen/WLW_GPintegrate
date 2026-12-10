@@ -34,6 +34,7 @@ from contracts.paths import (
 )
 from contracts.histologic_type import (
     canonicalize_histologic_type,
+    is_recognized_histologic_type_input,
     canonicalize_label_text,
 )
 from contracts.metadata import iter_stains
@@ -75,7 +76,7 @@ COMPONENTS = {
     "report_decompose": {
         "module": "components.person_a.report_decompose",
         "image_env": "WLW_IMAGE_PERSON_A",
-        "image": "wlw/person-a:0.11.0-lab25-production",
+        "image": "wlw/person-a:0.11.2-lab25-production",
         "gpu": False,
     },
     "interest_pattern": {
@@ -93,30 +94,32 @@ COMPONENTS = {
     "query_generation": {
         "module": "components.person_a.query_generation",
         "image_env": "WLW_IMAGE_PERSON_A",
-        "image": "wlw/person-a:0.11.0-lab25-production",
+        "image": "wlw/person-a:0.11.2-lab25-production",
         "gpu": True,
     },
     "visual_attribute_extraction": {
         "module": "components.person_d.visual_attribute_extraction",
         "image_env": "WLW_IMAGE_PERSON_D",
-        "image": "wlw/person-d:2.3.1-lab24-production",
+        "image": "wlw/person-d:2.4.0-lab24-production",
         "gpu": True,
     },
     "visual_filter": {
         "module": "components.person_d.matching_filter",
         "image_env": "WLW_IMAGE_PERSON_D",
-        "image": "wlw/person-d:2.3.1-lab24-production",
+        "image": "wlw/person-d:2.4.0-lab24-production",
         "gpu": False,
     },
     "clee": {
         "module": "components.person_e.clee",
         "image_env": "WLW_IMAGE_PERSON_E",
-        "image": "wlw/person-e:1.2.0-lab24-production",
+        "image": "wlw/person-e:1.2.2-lab24-production",
         "gpu": True,
     },
 }
 
 STRUCTURED_REPORT_PRODUCER = "pipeline/structured-report-adapter:1.0.0"
+# In-memory marker on loaded structured-report records; never written to an artifact record.
+UNRECOGNIZED_LABEL_KEY = "_unrecognized_input_DxResultCls"
 STRUCTURED_REPORT_RAW_TEXT_PLACEHOLDER = (
     "Structured report supplied; raw report unavailable."
 )
@@ -126,7 +129,9 @@ SKIPPABLE_CASE_ERROR_MARKERS = {
         ("torch.cuda.OutOfMemoryError:", "torch.cuda.OutOfMemoryError"),
     ),
     "query_generation": (
-        ("ChunkwiseConditionGenerationError:", "ChunkwiseConditionGenerationError"),
+        # Only the per-chunk marker failure is case-local; head/template/backbone
+        # mismatches (plain ChunkwiseConditionGenerationError) must stop the run.
+        ("ChunkReadoutMarkerError:", "ChunkReadoutMarkerError"),
     ),
 }
 
@@ -197,11 +202,20 @@ def _load_structured_case_list_input(path: Path) -> dict:
                 raise ValueError(
                     f"Case {case_id!r} DxItem {dx_item!r} must be an object"
                 )
+            input_label = record.get("DxResultCls")
             record["DxResultCls"] = _canonicalize_input_dx_result(
                 dx_item,
-                record.get("DxResultCls"),
+                input_label,
                 context=f"Case {case_id!r} DxItem {dx_item!r} DxResultCls",
             )
+            unrecognized = dx_item == "Histologic_Type" and not is_recognized_histologic_type_input(input_label)
+            if unrecognized:
+                print(
+                    f"WARNING: case {case_id!r} Histologic_Type {input_label!r} is not a known "
+                    f"class or alias; normalized to {record['DxResultCls']!r}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             if dx_item == "Histologic_Type":
                 for text_field in ("DxResultTxt", "DxResultRawTxt"):
                     if text_field in record:
@@ -209,6 +223,8 @@ def _load_structured_case_list_input(path: Path) -> dict:
                             record[text_field]
                         )
                 record.pop("raw_DxResultCls", None)
+                if unrecognized:
+                    record[UNRECOGNIZED_LABEL_KEY] = input_label
         if canonical_case.get("report_raw_content") == "":
             canonical_case["report_raw_content"] = (
                 STRUCTURED_REPORT_RAW_TEXT_PLACEHOLDER
@@ -715,10 +731,20 @@ def _load_visual_attribute_settings(config: Path) -> dict[str, Any]:
         )
     else:
         raise ValueError("Person D config mode must be 'native' or 'example'")
+    compatible = document.get("extraction_compatible_producers", [])
+    if not isinstance(compatible, list) or not all(
+        isinstance(item, str) and item for item in compatible
+    ):
+        raise ValueError(
+            "Person D extraction_compatible_producers must be a list of strings"
+        )
     return {
         "mode": mode,
         "component_version": producer,
         "extraction_reference": extraction_reference,
+        # J produced by these earlier Person D versions used the identical
+        # extraction code/config and may be loaded (matching-only releases).
+        "extraction_compatible_producers": list(compatible),
     }
 
 
@@ -1075,7 +1101,11 @@ def _validated_visual_attribute_artifact(
         return None, f"case_id differs ({artifact['case_id']!r} != {case_id!r})"
     if artifact["artifact_id"] != expected_artifact_id:
         return None, "artifact_id is not the current Person D value"
-    if artifact["producer"] != visual_attribute_settings["component_version"]:
+    accepted_producers = [
+        visual_attribute_settings["component_version"],
+        *visual_attribute_settings.get("extraction_compatible_producers", []),
+    ]
+    if artifact["producer"] not in accepted_producers:
         return None, "Person D component_version differs"
     if artifact["payload"].get("data_mode") != "inference":
         return None, "data_mode is not inference"
@@ -1111,8 +1141,7 @@ def _validated_visual_attribute_artifact(
                 if (
                     info.get("status") != "extracted"
                     or info.get("backend") != expected_extraction["backend"]
-                    or info.get("producer")
-                    != visual_attribute_settings["component_version"]
+                    or info.get("producer") != artifact["producer"]
                     or info.get("implemented") is not True
                     or "models" not in info
                     or "inference" not in info
@@ -1317,6 +1346,205 @@ def load_visual_attribute_artifact(
     }
 
 
+CONDITION_STAGE_ARTIFACTS = {
+    "knowledge_retrieval": ("F_chunks.json", "F.Chunks"),
+    "query_generation": ("G_queries.json", "G.VisualAttributeQueries"),
+}
+
+
+def _config_component_version(config: Path) -> str:
+    document = json.loads(config.read_text(encoding="utf-8"))
+    version = document.get("component_version") if isinstance(document, dict) else None
+    if not isinstance(version, str) or not version:
+        raise ValueError(f"{config} requires component_version")
+    return version
+
+
+def preflight_condition_artifacts(
+    root: Path,
+    source: Mapping[str, Any],
+    requested: set[str],
+    *,
+    configs: Mapping[str, Path],
+    chunk_configuration: Mapping[str, Any],
+    literature: Path,
+    executor: str,
+) -> dict[str, dict[str, Any]]:
+    """Validate every prior F/G before any case runs (``--load-condition-path``).
+
+    A prior F/G is reusable only when it came from a finished run directory
+    whose Person B/A producers, effective chunk configs (content hash), images
+    and literature artifact equal the current run.  The per-case D and
+    materialized CaseList input are compared again when the stage is reached.
+    """
+
+    manifest_path = root / "run_manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(
+            f"--load-condition-path requires a readable run_manifest.json: {exc}"
+        ) from exc
+    prior_chunks = manifest.get("chunk_configuration") or {}
+    if prior_chunks.get("effective_chunk_num") != chunk_configuration.get(
+        "effective_chunk_num"
+    ):
+        raise ValueError(
+            "--load-condition-path: effective chunk count differs "
+            f"({prior_chunks.get('effective_chunk_num')} != "
+            f"{chunk_configuration.get('effective_chunk_num')})"
+        )
+    for stage in CONDITION_STAGE_ARTIFACTS:
+        prior_config = (prior_chunks.get("effective_configs") or {}).get(stage)
+        current_config = (chunk_configuration.get("effective_configs") or {}).get(stage)
+        if (prior_config is None) != (current_config is None) or (
+            prior_config is not None
+            and Path(prior_config).name != Path(current_config).name
+        ):
+            raise ValueError(
+                f"--load-condition-path: effective {stage} config differs "
+                f"({prior_config} != {current_config})"
+            )
+    if manifest.get("literature_artifact") != sibling_logical_path(literature):
+        raise ValueError(
+            "--load-condition-path: literature artifact differs "
+            f"({manifest.get('literature_artifact')} != {sibling_logical_path(literature)})"
+        )
+    literature_mtime = literature.stat().st_mtime_ns
+    same_executor = manifest.get("executor") == executor
+    executions = {
+        (str(item.get("case_id")), item.get("stage")): item
+        for item in manifest.get("executions", [])
+    }
+    producers = {
+        stage: _config_component_version(configs[stage])
+        for stage in CONDITION_STAGE_ARTIFACTS
+    }
+
+    validated: dict[str, dict[str, Any]] = {}
+    for raw_case in source["case_list"]:
+        case_id = raw_case["case_id"]
+        if requested and case_id not in requested:
+            continue
+        case_dir = root / "cases" / _case_directory_name(case_id)
+        entry: dict[str, Any] = {"source_case_dir": str(case_dir)}
+        try:
+            entry["case_input"] = json.loads(
+                (case_dir / "case_input.json").read_text(encoding="utf-8")
+            )
+            entry["d"] = json.loads(
+                (case_dir / "D_dx_pairs.json").read_text(encoding="utf-8")
+            )
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"case {case_id}: prior case_input/D cannot be read in {case_dir}: {exc}"
+            ) from exc
+        for stage, (filename, contract) in CONDITION_STAGE_ARTIFACTS.items():
+            path = case_dir / filename
+            try:
+                data = path.read_bytes()
+                artifact = json.loads(data)
+                validate_artifact(artifact, contract)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+                raise ValueError(
+                    f"case {case_id}: prior {contract} is missing or invalid at {path}: {exc}"
+                ) from exc
+            if artifact["case_id"] != case_id:
+                raise ValueError(f"case {case_id}: prior {contract} case_id differs")
+            if artifact["producer"] != producers[stage]:
+                raise ValueError(
+                    f"case {case_id}: prior {contract} producer {artifact['producer']!r} "
+                    f"differs from current {producers[stage]!r}"
+                )
+            record = executions.get((case_id, stage))
+            if record is None or record.get("execution_status") not in {
+                "executed",
+                "loaded_existing_artifact",
+            }:
+                raise ValueError(
+                    f"case {case_id}: prior run_manifest has no finished {stage} record"
+                )
+            origin_image = record.get("origin_image", record.get("image"))
+            if same_executor and origin_image != _executor_artifact(stage, executor):
+                raise ValueError(
+                    f"case {case_id}: prior {stage} image {origin_image!r} differs "
+                    f"from current {_executor_artifact(stage, executor)!r}"
+                )
+            if path.stat().st_mtime_ns < literature_mtime:
+                raise ValueError(
+                    f"case {case_id}: literature artifact is newer than prior {path}"
+                )
+            entry[stage] = {
+                "source_artifact_path": str(path),
+                "artifact": artifact,
+                "artifact_bytes": data,
+                "sha256": sha256(data).hexdigest(),
+                "origin_image": origin_image,
+            }
+        validated[case_id] = entry
+    return validated
+
+
+def load_condition_artifact(
+    validated_case: Mapping[str, Any],
+    stage: str,
+    current_case_input: Path,
+    current_d: Path,
+    output: Path,
+    config: Path,
+    *,
+    effective_config: Path | None,
+    chunk_num: int | None,
+    log: TextIO,
+) -> dict[str, Any]:
+    """Materialize a preflighted F or G after checking the exact current inputs."""
+
+    started = time.monotonic()
+    item = validated_case[stage]
+    case_id = item["artifact"]["case_id"]
+    current_input = json.loads(current_case_input.read_text(encoding="utf-8"))
+    if current_input != validated_case["case_input"]:
+        raise ValueError(
+            f"case {case_id}: materialized CaseList input differs from "
+            f"{validated_case['source_case_dir']}"
+        )
+    if json.loads(current_d.read_text(encoding="utf-8")) != validated_case["d"]:
+        raise ValueError(
+            f"case {case_id}: current D.DxPairs differs from "
+            f"{validated_case['source_case_dir']}"
+        )
+    destination = resolve_run_path(output)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(item["artifact_bytes"])
+    elapsed = round(time.monotonic() - started, 3)
+    contract = CONDITION_STAGE_ARTIFACTS[stage][1]
+    message = (
+        f"case {case_id}: loaded validated {contract} from "
+        f"{item['source_artifact_path']} into {destination}"
+    )
+    print(f"\n=== {COMPONENTS[stage]['module']} (loaded) ===", flush=True)
+    print(message, flush=True)
+    log.write(message + "\n")
+    log.flush()
+    record = {
+        "stage": stage,
+        "module": COMPONENTS[stage]["module"],
+        "config": config.relative_to(ROOT).as_posix(),
+        "image": None,
+        "origin_image": item["origin_image"],
+        "elapsed_seconds": elapsed,
+        "execution_status": "loaded_existing_artifact",
+        "source_artifact_path": item["source_artifact_path"],
+        "artifact_path": sibling_logical_path(destination),
+        "artifact_sha256": item["sha256"],
+        "producer": item["artifact"]["producer"],
+    }
+    if effective_config is not None:
+        record["effective_config"] = sibling_logical_path(effective_config)
+        record["chunk_num"] = chunk_num
+    return record
+
+
 def _sha256_file(path: Path) -> str:
     digest = sha256()
     with path.open("rb") as source:
@@ -1475,6 +1703,7 @@ def _build_structured_report_artifact(
     case = deepcopy(materialized_source["case_list"][0])
     case_id = case["case_id"]
     records: dict[str, dict] = {}
+    label_warnings: list[dict] = []
     source_records = source_report["DxItems"]
     for index, dx_item in enumerate(materialized_source["DxItem_list"], start=1):
         source_record = source_records[dx_item]
@@ -1513,6 +1742,16 @@ def _build_structured_report_artifact(
             "has_numericalData": source_record.get("has_numericalData", False),
         }
         records[dx_item] = record
+        if UNRECOGNIZED_LABEL_KEY in source_record:
+            label_warnings.append(
+                {
+                    "dx_item": dx_item,
+                    "dx_pair_id": record["dx_pair_id"],
+                    "input_DxResultCls": source_record[UNRECOGNIZED_LABEL_KEY],
+                    "normalized_DxResultCls": result,
+                    "reason": "not a canonical class or known alias; catch-all applied",
+                }
+            )
 
     case["structured_report"] = {
         "reportType": source_report.get("reportType"),
@@ -1537,6 +1776,7 @@ def _build_structured_report_artifact(
                 "structured_report_input": {
                     "source_path": sibling_logical_path(case_list_path),
                     "result_class_normalization": "canonical_histologic_type",
+                    "label_normalization_warnings": label_warnings,
                 }
             },
             "case_list": [case],
@@ -1873,6 +2113,15 @@ def main(*, default_executor: str | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--load-condition-path",
+        type=Path,
+        help=(
+            "load validated Person B F_chunks.json and Person A G_queries.json "
+            "from a prior full-pipeline result directory instead of running "
+            "knowledge_retrieval and query_generation"
+        ),
+    )
+    parser.add_argument(
         "--max_roi_dxitem_inputs_per_forward",
         "--max-roi-dxitem-inputs-per-forward",
         dest="max_roi_dxitem_inputs_per_forward",
@@ -1924,6 +2173,15 @@ def main(*, default_executor: str | None = None) -> None:
             raise ValueError(
                 "--load-visual-attribute-path must be an existing directory: "
                 f"{load_visual_attribute_root}"
+            )
+
+    load_condition_root = None
+    if args.load_condition_path is not None:
+        load_condition_root = args.load_condition_path.expanduser().resolve()
+        if not load_condition_root.is_dir():
+            raise ValueError(
+                "--load-condition-path must be an existing directory: "
+                f"{load_condition_root}"
             )
 
     executor = args.executor or default_executor or (
@@ -2032,6 +2290,17 @@ def main(*, default_executor: str | None = None) -> None:
             interest_pattern_settings=interest_pattern_settings,
             visual_attribute_settings=visual_attribute_settings,
         )
+    preflighted_conditions: dict[str, dict[str, Any]] = {}
+    if load_condition_root is not None:
+        preflighted_conditions = preflight_condition_artifacts(
+            load_condition_root,
+            source,
+            requested,
+            configs=configs,
+            chunk_configuration=chunk_configuration,
+            literature=literature,
+            executor=executor,
+        )
     if args.pass_to_hpc_clee:
         for raw_case in source["case_list"]:
             if requested and raw_case["case_id"] not in requested:
@@ -2079,6 +2348,11 @@ def main(*, default_executor: str | None = None) -> None:
                     "load_visual_attribute_path": (
                         str(load_visual_attribute_root)
                         if load_visual_attribute_root is not None
+                        else None
+                    ),
+                    "load_condition_path": (
+                        str(load_condition_root)
+                        if load_condition_root is not None
                         else None
                     ),
                 },
@@ -2174,6 +2448,25 @@ def main(*, default_executor: str | None = None) -> None:
                         data_prefix_path,
                         configs[stage],
                         interest_pattern_settings,
+                        log=log,
+                    )
+                elif (
+                    stage in CONDITION_STAGE_ARTIFACTS
+                    and load_condition_root is not None
+                ):
+                    record = load_condition_artifact(
+                        preflighted_conditions[case_id],
+                        stage,
+                        case_input,
+                        d,
+                        output,
+                        configs[stage],
+                        effective_config=runtime_configs.get(stage),
+                        chunk_num=(
+                            chunk_configuration["effective_chunk_num"]
+                            if stage in runtime_configs
+                            else None
+                        ),
                         log=log,
                     )
                 elif (
@@ -2326,6 +2619,9 @@ def main(*, default_executor: str | None = None) -> None:
             str(load_visual_attribute_root)
             if load_visual_attribute_root is not None
             else None
+        ),
+        "load_condition_path": (
+            str(load_condition_root) if load_condition_root is not None else None
         ),
         "case_list": sibling_logical_path(case_list_path),
         "literature_artifact": sibling_logical_path(literature),

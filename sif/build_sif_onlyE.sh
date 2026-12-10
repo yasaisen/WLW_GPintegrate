@@ -15,7 +15,7 @@ build_temp="$(mktemp -d "$temporary_parent/wlw-sif-build.XXXXXX")"
 trap 'rm -rf -- "$build_temp"' EXIT
 
 components=(person-e)
-versions=(1.2.0)
+versions=(1.2.2)
 dockerfiles=(
   components/person_e/Dockerfile
 )

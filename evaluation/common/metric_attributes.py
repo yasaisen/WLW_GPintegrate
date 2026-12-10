@@ -10,7 +10,7 @@ from .artifacts import iter_rois, load_artifact
 from .constants import class_abbreviation
 from .gt_loaders import BracsCase, flatten_visual_attrs, load_bracs, load_golden
 from .io_utils import load_json, metric_record
-from .label_mapping import LabelMap
+from .label_mapping import EMPTY_LABEL_MAP, LabelMap
 from .statistics import finite_mean, prf
 
 
@@ -297,9 +297,13 @@ def _evaluate_image_attribute(
             model_available = isinstance(model_nodes, Mapping) and model in model_nodes
             scores = _model_scores(info, model, category, str(attribute))
             ranked = sorted(scores, key=lambda label: (-scores[label], label))
+            row[f"{model.lower()}_ranked_option_count"] = len(ranked) if ranked else None
             for k in (1, 2, 3):
                 mapped, _ = _map_labels(ranked[:k], category=category, attribute=str(attribute), label_map=label_map, options=options)
-                row[f"{model.lower()}_hit_at_{k}"] = int(bool(mapped & reference)) if ranked else None
+                hit = int(bool(mapped & reference)) if ranked else None
+                row[f"{model.lower()}_hit_at_{k}"] = hit
+                # Supplementary: hit@K is trivially 1 when K covers every ranked option (incl. Unable to confirm).
+                row[f"{model.lower()}_hit_at_{k}_nontrivial"] = hit if ranked and len(ranked) > k else None
             raw_model_prediction = _model_prediction(info, model, category, str(attribute))
             model_prediction, _ = _map_labels(raw_model_prediction, category=category, attribute=str(attribute), label_map=label_map, options=options)
             row[f"{model.lower()}_prediction"] = sorted(model_prediction)
@@ -322,11 +326,13 @@ def evaluate_visual_attribute_extraction(
     bracs_run_root: str | Path,
     golden_reference_path: str | Path,
     bracs_reference_path: str | Path,
-    label_map_path: str | Path,
+    label_map_path: str | Path | None = None,
 ) -> dict[str, Any]:
     golden = load_golden(golden_reference_path)
     bracs = load_bracs(bracs_reference_path)
-    label_map_document = load_json(label_map_path)
+    # The historical criteria alias map is deprecated (2026-12-10): no Golden/BRACS
+    # reference or J label uses its aliases, so exact then case-folded matching is used.
+    label_map_document = load_json(label_map_path) if label_map_path is not None else EMPTY_LABEL_MAP
     label_map = LabelMap.from_document(label_map_document)
     options = _reference_label_options(golden, bracs, label_map_document)
 
@@ -444,11 +450,35 @@ def evaluate_visual_attribute_extraction(
         metrics[f"{code}.set_f1_observed_field_macro"] = metric_record(
             f"{code}.set_f1_observed_field_macro", finite_mean(row["f1"] for row in subset), aggregation="observed_image_attribute_macro", eligible_n=len(subset), total_n=len(dataset_rows), null_reason="no_evaluable_reference_labels"
         )
+        # Missing predictions (no J for an image/ROI) are pipeline failures: publish their count and
+        # failure-inclusive variants that score them 0, so a partial run cannot look better.
+        missing = [row for row in dataset_rows if row.get("status") == "missing_prediction"]
+        metrics[f"{code}.missing_prediction_fields"] = metric_record(
+            f"{code}.missing_prediction_fields", len(missing), aggregation="count", unit="count",
+            numerator=len(missing), denominator=len(subset) + len(missing), eligible_n=len(subset) + len(missing), total_n=len(dataset_rows),
+        )
+        failure_inclusive_n = len(subset) + len(missing)
+        for field, name in (("final_output_any_hit", "final_output_any_hit"), ("f1", "set_f1_observed_field_macro")):
+            total = sum(float(row[field]) for row in subset)
+            metric_name = f"{code}.{name}_missing_as_zero"
+            metrics[metric_name] = metric_record(
+                metric_name, total / failure_inclusive_n if failure_inclusive_n else None,
+                aggregation="observed_image_attribute_macro_missing_prediction_scored_0",
+                numerator=total, denominator=failure_inclusive_n, eligible_n=failure_inclusive_n, total_n=len(dataset_rows),
+                null_reason="no_evaluable_reference_labels",
+            )
         for model in ("plip", "conch"):
             for k in (1, 2, 3):
                 key = f"{model}_hit_at_{k}"
                 metrics[f"{code}.{key}"] = metric_record(
                     f"{code}.{key}", finite_mean(row.get(key) for row in subset), aggregation="observed_image_attribute_macro", eligible_n=sum(row.get(key) is not None for row in subset), total_n=len(subset), null_reason="missing_score_data"
+                )
+                supplementary = f"{key}_nontrivial"
+                metrics[f"{code}.{supplementary}"] = metric_record(
+                    f"{code}.{supplementary}", finite_mean(row.get(supplementary) for row in subset),
+                    aggregation="observed_image_attribute_macro_excluding_fields_with_at_most_k_ranked_options",
+                    eligible_n=sum(row.get(supplementary) is not None for row in subset), total_n=len(subset),
+                    null_reason="missing_score_data_or_all_fields_trivial",
                 )
         if dataset == "bracs_pseudo":
             unverified = [row for row in dataset_rows if row.get("status") == "reference_unverified"]
