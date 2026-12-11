@@ -67,6 +67,9 @@ def write_evaluation(
         "golden_strata": ("golden_strata.csv", "csv"),
         "bracs_pseudo_agreement": ("bracs_pseudo_agreement.csv", "csv"),
         "e_per_roi": ("e_per_roi.jsonl", "jsonl"),
+        # wlw_eval_v1.2 supplementary files
+        "candidate_budget_curve": ("candidate_budget_curve.csv", "csv"),
+        "score_uncertainty_strata": ("score_uncertainty_strata.csv", "csv"),
     }
     for key, (filename, kind) in file_map.items():
         if key not in normalized_result:
@@ -148,6 +151,10 @@ def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str
                 "- 幾何命中描述與已標註 reference 的一致性，不等同臨床正確性。",
                 "- G 的 paired selectivity 是同案 target CER 減 other CER；未配對平均差另列，兩者不可互換。",
                 "- Random baseline 同時列出條件化 case-ratio 與 aggregate hit-rate ratio，解讀時須依指標名稱區分。",
+                "- v1.2 補充：`*.case_hit_single_{iop,iou}_*` 為 overlap 量測敏感度分析，主要 CaseHit 仍為 `H.case_hit_single_iogt_*`；"
+                "IoP 對小於 GT 的候選特別寬鬆，不可單獨解讀。",
+                "- v1.2 補充：`F.candidate_area_fraction_of_slide` 與 `F.area_ordered_budget_target_coverage_top*` 為描述性指標；"
+                "E 沒有排序，依面積排序只是描述，不是 ranking；分母為整張 slide（level-0 外框），不是組織面積。",
             ]
         )
         clee_mode = summary.get("clee_run_mode") or {}
@@ -197,6 +204,8 @@ def _render_report(summary: Mapping[str, Any], result: Mapping[str, Any]) -> str
                     else "- Consensus 沒有排序，故只發布 any-hit；consensus Top-1 為 N/A。"
                 ),
                 "- Missing、abstention、reference_unverified 與 unsupported label 分開計數。",
+                "- v1.2 補充：score entropy／top1–top2 margin 與 margin 三分位分層命中率為描述性不確定度診斷；"
+                "三分位切點於各資料集已評估欄位上計算，記於 `metric_details.score_uncertainty`。",
             ]
         )
     elif experiment == "Exp-7":

@@ -11,6 +11,8 @@ from .constants import class_abbreviation
 from .gt_loaders import BracsCase, flatten_visual_attrs, load_bracs, load_golden
 from .io_utils import load_json, metric_record
 from .label_mapping import EMPTY_LABEL_MAP, LabelMap
+import numpy as np
+
 from .statistics import finite_mean, prf
 
 
@@ -36,6 +38,27 @@ def _model_scores(info: Mapping[str, Any], model: str, category: str, attribute:
     node = info.get("models", {}).get(model, {}).get(category, {}).get(attribute, {})
     scores = node.get("scores", {}) if isinstance(node, Mapping) else {}
     return {str(key): float(value) for key, value in scores.items() if isinstance(value, (int, float)) and math.isfinite(float(value))}
+
+
+def _score_uncertainty(scores: Mapping[str, float]) -> dict[str, Any]:
+    """wlw_eval_v1.2: uncertainty of one field's option-score distribution (descriptive).
+
+    Scores (all ranked options, including "Unable to confirm") are normalised to p_i = s_i / sum(s);
+    normalised entropy = -sum p_i ln p_i / ln(n); margin = p_(1) - p_(2). Ineligible fields return
+    None with a reason instead of a coerced value.
+    """
+
+    if not scores:
+        return {"entropy": None, "margin": None, "null_reason": "missing_score_data"}
+    values = [float(value) for value in scores.values()]
+    if len(values) < 2:
+        return {"entropy": None, "margin": None, "null_reason": "fewer_than_two_scored_options"}
+    total = sum(values)
+    if any(value < 0 for value in values) or total <= 0:
+        return {"entropy": None, "margin": None, "null_reason": "negative_or_zero_score_mass"}
+    probabilities = sorted((value / total for value in values), reverse=True)
+    entropy = -sum(p * math.log(p) for p in probabilities if p > 0) / math.log(len(probabilities))
+    return {"entropy": float(entropy), "margin": float(probabilities[0] - probabilities[1]), "null_reason": None}
 
 
 def _prediction_index(artifact: Mapping[str, Any]) -> dict[tuple[str, int | str], Mapping[str, Any]]:
@@ -311,6 +334,10 @@ def _evaluate_image_attribute(
                 _is_abstention(raw_model_prediction) if model_available else None
             )
             row[f"{model.lower()}_available"] = model_available
+            uncertainty = _score_uncertainty(scores)
+            row[f"{model.lower()}_score_normalized_entropy"] = uncertainty["entropy"]
+            row[f"{model.lower()}_score_margin_top1_top2"] = uncertainty["margin"]
+            row[f"{model.lower()}_score_uncertainty_null_reason"] = uncertainty["null_reason"]
         row["plip_conch_agree"] = (
             row.get("plip_prediction") == row.get("conch_prediction")
             if row.get("plip_available") and row.get("conch_available")
@@ -536,6 +563,9 @@ def evaluate_visual_attribute_extraction(
             null_reason="no_evaluable_attributes",
         )
 
+    uncertainty_metrics, uncertainty_strata, uncertainty_details = _score_uncertainty_metrics(by_dataset)
+    metrics.update(uncertainty_metrics)
+
     per_case: list[dict[str, Any]] = []
     image_keys = sorted({(row["dataset"], row["image_id"]) for row in rows})
     for dataset, image_id in image_keys:
@@ -570,6 +600,7 @@ def evaluate_visual_attribute_extraction(
         "per_attribute": per_attribute,
         "golden_strata": _strata_summary(evaluated, "golden", ("case_class", "tag", "img_quality")),
         "bracs_pseudo_agreement": _strata_summary(evaluated, "bracs_pseudo", ("case_class", "roi_class")),
+        "score_uncertainty_strata": uncertainty_strata,
         "metric_details": {
             "annotation_sparsity": {
                 "golden_observed_evaluable_fields": len(by_dataset.get("golden", [])),
@@ -586,6 +617,7 @@ def evaluate_visual_attribute_extraction(
             "bracs_pseudo_label_conflict_fields": sum(
                 bool(row.get("pseudo_label_conflict")) for row in rows if row.get("dataset") == "bracs_pseudo"
             ),
+            "score_uncertainty": uncertainty_details,
             "label_map_version": label_map_document.get("version"),
             "model_availability": {
                 "backend": extraction_backend,
@@ -595,6 +627,108 @@ def evaluate_visual_attribute_extraction(
         },
         "errors": errors + [row for row in rows if row.get("status") not in {"evaluated", "no_gt", "reference_unverified"}],
     }
+
+
+MARGIN_TERTILES = ("low", "mid", "high")
+
+
+def _margin_tertile(margin: float, cuts: tuple[float, float]) -> str:
+    if margin <= cuts[0]:
+        return "low"
+    if margin <= cuts[1]:
+        return "mid"
+    return "high"
+
+
+def _score_uncertainty_metrics(
+    by_dataset: Mapping[str, list[dict[str, Any]]]
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """wlw_eval_v1.2 descriptive score-uncertainty diagnostics per dataset and model.
+
+    Means of normalised entropy and top1-top2 margin over evaluated fields with scores, plus
+    hit@1 and final-output any-hit stratified by margin tertile. Tertile cut points are the 1/3 and
+    2/3 quantiles (numpy linear interpolation) of the eligible fields' margins within each
+    dataset x model; low = margin <= q1/3, mid = q1/3 < margin <= q2/3, high = margin > q2/3.
+    """
+
+    metrics: dict[str, dict[str, Any]] = {}
+    strata: list[dict[str, Any]] = []
+    details: dict[str, Any] = {
+        "metric_version_added": "wlw_eval_v1.2",
+        "definition": "p_i = s_i / sum(s) over all scored options (incl. Unable to confirm); normalized entropy = H(p)/ln(n); margin = p(1) - p(2)",
+        "tertile_rule": "q1/3, q2/3 = numpy.quantile(linear) of eligible margins; low <= q1/3 < mid <= q2/3 < high",
+        "descriptive_only": True,
+        "cut_points": {},
+        "ineligible_reason_counts": {},
+    }
+    for dataset, code in (("golden", "D"), ("bracs_pseudo", "I")):
+        subset = list(by_dataset.get(dataset, []))
+        for model in ("plip", "conch"):
+            entropy_field = f"{model}_score_normalized_entropy"
+            margin_field = f"{model}_score_margin_top1_top2"
+            eligible = [row for row in subset if row.get(margin_field) is not None and row.get(entropy_field) is not None]
+            details["ineligible_reason_counts"][f"{code}.{model}"] = dict(
+                Counter(
+                    str(row.get(f"{model}_score_uncertainty_null_reason"))
+                    for row in subset
+                    if row.get(margin_field) is None or row.get(entropy_field) is None
+                )
+            )
+            for field, unit in ((entropy_field, "normalized_entropy"), (margin_field, "probability_margin")):
+                name = f"{code}.{field}_mean"
+                metrics[name] = metric_record(
+                    name, finite_mean(row[field] for row in eligible), aggregation="evaluated_field_mean_descriptive",
+                    unit=unit, eligible_n=len(eligible), total_n=len(subset), null_reason="missing_score_data",
+                )
+            margins = [float(row[margin_field]) for row in eligible]
+            cuts = (
+                (float(np.quantile(margins, 1 / 3)), float(np.quantile(margins, 2 / 3)))
+                if margins
+                else None
+            )
+            details["cut_points"][f"{code}.{model}"] = (
+                {"q1_3": cuts[0], "q2_3": cuts[1], "eligible_fields": len(margins)} if cuts else None
+            )
+            groups: dict[str, list[dict[str, Any]]] = {tertile: [] for tertile in MARGIN_TERTILES}
+            if cuts is not None:
+                for row in eligible:
+                    groups[_margin_tertile(float(row[margin_field]), cuts)].append(row)
+            for tertile in MARGIN_TERTILES:
+                rows = groups[tertile]
+                outcome_values: dict[str, list[float]] = {}
+                for outcome, name in (
+                    (f"{model}_hit_at_1", f"{code}.{model}_hit_at_1_margin_tertile_{tertile}"),
+                    ("final_output_any_hit", f"{code}.final_output_any_hit_{model}_margin_tertile_{tertile}"),
+                ):
+                    values = [float(row[outcome]) for row in rows if row.get(outcome) is not None]
+                    outcome_values[outcome] = values
+                    metrics[name] = metric_record(
+                        name, sum(values) / len(values) if values else None,
+                        aggregation="evaluated_field_mean_by_margin_tertile_descriptive",
+                        numerator=sum(values), denominator=len(values), eligible_n=len(values), total_n=len(subset),
+                        null_reason="missing_score_data" if cuts is None else "empty_margin_tertile",
+                    )
+                tertile_margins = [float(row[margin_field]) for row in rows]
+                strata.append(
+                    {
+                        "dataset": dataset,
+                        "metric_code": code,
+                        "model": model,
+                        "margin_tertile": tertile,
+                        "cut_q1_3": cuts[0] if cuts else None,
+                        "cut_q2_3": cuts[1] if cuts else None,
+                        "n_fields": len(rows),
+                        "margin_min": min(tertile_margins) if tertile_margins else None,
+                        "margin_max": max(tertile_margins) if tertile_margins else None,
+                        "mean_margin": finite_mean(tertile_margins),
+                        "mean_normalized_entropy": finite_mean(row[entropy_field] for row in rows),
+                        "hit_at_1": finite_mean(outcome_values[f"{model}_hit_at_1"]),
+                        "hit_at_1_n": len(outcome_values[f"{model}_hit_at_1"]),
+                        "final_output_any_hit": finite_mean(outcome_values["final_output_any_hit"]),
+                        "final_output_any_hit_n": len(outcome_values["final_output_any_hit"]),
+                    }
+                )
+    return metrics, strata, details
 
 
 def _strata_summary(rows: list[dict[str, Any]], dataset: str, keys: tuple[str, ...]) -> list[dict[str, Any]]:

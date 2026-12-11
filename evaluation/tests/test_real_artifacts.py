@@ -19,6 +19,8 @@ ANALYSIS = LAB / "analysis"
 @pytest.mark.parametrize("experiment", (1, 2, 3))
 def test_hpc_manifest_has_complete_69_case_cohort(experiment: int) -> None:
     root = RUN / f"pipeline-for-hpc_exp{experiment}"
+    if not (root / "E_run_manifest.json").is_file():
+        pytest.skip(f"HPC CLEE not yet run for {root.name} (E_run_manifest.json missing)")
     upstream = json.loads((root / "run_manifest.json").read_text(encoding="utf-8"))
     hpc = json.loads((root / "E_run_manifest.json").read_text(encoding="utf-8"))
     assert len(upstream["passed_cases"]) == 69
@@ -43,7 +45,7 @@ def test_bracs_reference_is_69_cases_and_571_rois() -> None:
     assert all(roi["level0_info"].get("coords_seg") for roi in rois)
 
 
-EXP4_ROOTS = {k: RUN / f"lab25check_ABpipeline_chunk{k}" for k in (3, 5, 7)}
+EXP4_ROOTS = {k: RUN / f"ABpipeline_chunk{k}" for k in (3, 5, 7)}
 
 
 def test_exp4_manifests_complete_seven_classes() -> None:
@@ -57,7 +59,7 @@ def _exp4(accept: bool):
     return evaluate_retrieval_and_conditions(
         run_roots=EXP4_ROOTS,
         mapping_table_path=ANALYSIS / "Histologic_Type_mappingTable.json",
-        criteria_reference_path=ANALYSIS / "[typeLevel]visualAttrs_v1.2.1_2603241656.json",
+        criteria_reference_path=ANALYSIS / "[typeLevel]visualAttrs_v1.2.1_2612091715.json",
         judgments_path=ANALYSIS / "retrieval_judgments_v3.json",
         accept_unverified_judgments=accept,
     )
@@ -92,8 +94,8 @@ def test_retrieval_judgments_use_stable_hash_keys_and_are_not_human_verified() -
 
 def test_exp6_excludes_unverified_pseudo_references_and_reports_macro_views() -> None:
     result = evaluate_visual_attribute_extraction(
-        golden_run_root=RUN / "Dpipeline_v13/goldenDataset_cleaned_v1.0_2603271640",
-        bracs_run_root=RUN / "Dpipeline_v13/metadata_dynamicMPP_BRACStest__v2.2_2607241501",
+        golden_run_root=RUN / "Dpipeline_rep1/goldenDataset_cleaned_v1.0_2603271640",
+        bracs_run_root=RUN / "Dpipeline_rep1/metadata_dynamicMPP_BRACStest__v2.2_2607241501",
         golden_reference_path=ANALYSIS / "goldenDataset_cleaned_v1.0_2603271640.json",
         bracs_reference_path=ANALYSIS / "[metadata]dynamicMPP[BRACStest]_v2.2_2607241501.json",
     )

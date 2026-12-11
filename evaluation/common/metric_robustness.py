@@ -22,6 +22,11 @@ D_METRICS = (
     "D.set_f1_attribute_macro",
 )
 IMAGE_FIELDS = ("conch_hit_at_1", "conch_hit_at_3", "final_output_any_hit", "f1")
+# wlw_eval_v1.2: descriptive score-uncertainty means shared with Exp-6 (copied per MPP variant).
+D_UNCERTAINTY_METRICS = (
+    "D.conch_score_normalized_entropy_mean",
+    "D.conch_score_margin_top1_top2_mean",
+)
 
 
 def _model_block(roi: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -172,7 +177,7 @@ def evaluate_robustness(
             golden_reference_path=golden_reference, bracs_reference_path=bracs_reference, label_map_path=label_map,
         )
         errors.extend({"mpp_variant": variant, **item} for item in result.get("errors", []) if item.get("dataset") == "golden")
-        for name in D_METRICS:
+        for name in (*D_METRICS, *D_UNCERTAINTY_METRICS):
             record = dict(result["summary"]["metrics"].get(name, {}))
             if record:
                 record["metric_name"] = f"mpp.{variant}.{name}"

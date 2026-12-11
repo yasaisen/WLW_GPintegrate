@@ -91,6 +91,89 @@ Grade 0；有檢索的類別 judgment 不完整時，完整 Content Hit、MRR �
   `consensus_top1_hit` 為 N/A。BRACS pseudo-reference 的 `Unable to confirm` 以
   `reference_unverified` 排除主要 agreement 分母。
 
+## v1.2 補充指標（`wlw_eval_v1.2`）
+
+v1.2 只新增指標，v1.1 既有指標的定義、數值與 per-case 欄位完全不變（新欄位附加在 `per_case.csv` 尾端；
+Exp-1～3 的新 aggregate 由 `_supplementary_evidence_metrics` 另行計算，不進入 `_aggregate_evidence_metrics`，
+故 fairness 離線腳本的 aggregation regression 不受影響）。所有新指標同樣具備 aggregation、unit、numerator、
+denominator、eligible/total N 與 `null_reason`；N/A 不以 0 取代。標示 CI 者為 case 層 percentile bootstrap
+（B = 5000、seed 20261204）。
+
+**字母對照**：summary key 沿用 metric code。`F.*` = 候選集合（pipeline stage E，`E_rois.json`）；
+`G.*` = matching 保留集合（pipeline stage H，`H_matches.json` selected）；`H.*` = CLEE 選出集合（pipeline stage I，
+`I_selected_rois.json` selected）。對照表亦寫在 `metric_details.supplementary_v1_2.stage_code_meaning`。
+
+### Exp-1／2／3：CaseHit 對 overlap 量測的敏感度
+
+- 名稱：`{F,G,H}.case_hit_single_{iogt,iop,iou}_{0_1,0_5}`（G 只在 Exp-1／2；`H.case_hit_single_iogt_*` 為既有主要
+  指標，不重複產生）。per-case 欄位 `{f,g,h}_case_hit_single_{iogt,iop,iou}_{0.1,0.5}`。
+- 定義：該 stage 集合中是否存在單一 ROI P 與某一 target reference R 使 measure(P, R) ≥ τ。
+  IoGT = |P∩R|/|R|、IoP = |P∩R|/|P|、IoU = |P∩R|/|P∪R|。資格與既有 CaseHit 相同（`evaluated` case；
+  stage 集合為空 = 觀察到的 0）。聚合為 case macro，numerator = 命中案數，附 bootstrap CI。
+- 解讀：IoGT 偏好大框（大框包住 GT 即命中），IoP 偏好小框（小框落在 GT 內即命中），IoU 兩者皆罰。
+  三者結論一致才代表結果不受 overlap 定義左右；IoP 對很小的候選極寬鬆，不可單獨作為命中證據。
+
+### Exp-1／2：matching filter 效率與 H|F、H|G 保留率
+
+- `G.target_filter_efficiency`、`G.other_filter_efficiency`（unit = ratio，case macro + CI）；per-case
+  `g_target_filter_efficiency`、`g_other_filter_efficiency`。
+  定義：keep_rate = |G| / |F|（即既有 `candidate_retention_g`，不另立欄位）；efficiency = 既有 CER
+  （`cer_g_given_f_target`／`_other`）÷ keep_rate。keep_rate = 0 或未定義、或 CER 未定義（F 對該類 reference
+  覆蓋為 0、無 other-class reference）時為 N/A。
+  解讀：> 1 表示 filter 保留的 target 覆蓋比例高於保留的候選數比例（依數量隨機刪減的期望約為 1）；
+  target 明顯大於 other 才代表有類別選擇性。keep_rate 很小時比值易放大，請同時看
+  `metric_details.supplementary_v1_2.filter_efficiency_distribution` 的中位數與分位數。
+- `H.target_coverage_retention_given_f`（Exp-1／2／3）、`H.target_coverage_retention_given_g`（Exp-1／2），
+  case macro + CI：既有 per-case `h_retention_given_f` = target Cov_H ÷ target Cov_F、`h_retention_given_g`
+  = target Cov_H ÷ target Cov_G 的案平均（分母為 0 的案 N/A）。注意這是「target reference 覆蓋率」的保留比，
+  不是 ROI 數量比，也不是 case hit 的保留。
+- `H.pooled_target_coverage_retention_given_{f,g}`：Σ target Cov_H ÷ Σ target Cov_F（或 Cov_G），對全部 target
+  reference 加總（與 `G.pooled_target_cer_given_f` 同法），較接近 spec H.3 的 R_H/R_F；大案權重較高，與案平均不同。
+
+### Exp-1／2／3：候選預算／範圍（描述性；E 沒有排序）
+
+- `F.candidate_area_fraction_of_slide`（aggregation `case_macro_descriptive`，附 CI）；per-case
+  `f_candidate_area_fraction_of_slide`、`f_candidate_union_area_level0`、`f_slide_area_level0`、
+  `f_slide_dimension_method`、`f_slide_dimension_relative_spread`。
+  定義：E 候選 level-0 幾何 union 面積 ÷ slide level-0 面積（W × H）。Slide 尺寸由 metadata 推得，不開 WSI：
+  每個 ROI 以 `level0_info.xywh` 的寬高除以 `level0_info.cxcywh`（對 slide 正規化）的寬高，取該 WSI 所有 E 候選的
+  中位數；E 無可用值時改用同一 WSI 的 BRACS reference ROI。`relative_spread` 為各 ROI 估計值的相對極差（QC）。
+  解讀：候選佔整張 slide 外框的比例，分母包含玻片背景，**不是 tissue ratio**；真正的組織比例需要由 WSI 產生
+  tissue mask，不在本評估範圍。
+- 覆蓋—預算曲線：`F.area_ordered_budget_target_coverage_top{1,5,10,20,50,all}`（aggregation
+  `case_macro_descriptive_area_ordered_no_ranking`，附 CI）與額外檔 `candidate_budget_curve.csv`
+  （每個 k 的 eligible 案數、平均／中位 target 覆蓋、CI、平均保留候選數、候選數不足 k 的案數、平均 slide 面積比例）。
+  定義：每案只保留面積最大的 k 個候選（面積遞減，同面積依 roi_id），計算 target reference 的 union 覆蓋（與
+  `coverage_f_target` 同法）後取案平均；候選不足 k 的案保留全部候選並計數。`all` 等於 `F.macro_target_coverage`。
+  解讀：**依面積排序、僅為描述；E 沒有排序**，曲線只說明 target 覆蓋集中在大候選或分散於大量小候選，
+  不可當作 ranking 品質或 Top-K 效能。
+- 所有描述性指標列於 `metric_details.supplementary_v1_2.descriptive_only_metrics`。
+
+### Exp-6（與 Exp-8）：J option score 不確定度（描述性）
+
+- 每個 `evaluated` 欄位、每個模型（PLIP／CONCH）由 `J_attributes.json` 的
+  `visualAttrs_info.models.<MODEL>.<category>.<attribute>.scores` 計算：p_i = s_i / Σs（含 Unable to confirm），
+  normalized entropy = −Σ p_i ln p_i ／ ln n，margin = p(1) − p(2)。per-field 欄位
+  `<model>_score_normalized_entropy`、`<model>_score_margin_top1_top2`、`<model>_score_uncertainty_null_reason`
+  （`missing_score_data`、`fewer_than_two_scored_options`、`negative_or_zero_score_mass`，不合格欄位不計入）。
+- Summary（golden = `D.*`，BRACS = `I.*`）：`<code>.<model>_score_normalized_entropy_mean`、
+  `<code>.<model>_score_margin_top1_top2_mean`（`evaluated_field_mean_descriptive`）；
+  margin 三分位分層 `<code>.<model>_hit_at_1_margin_tertile_{low,mid,high}` 與
+  `<code>.final_output_any_hit_<model>_margin_tertile_{low,mid,high}`（numerator／denominator 為欄位數）。
+  切點為該資料集 × 模型合格欄位 margin 的 1/3、2/3 分位（numpy linear），low ≤ q1/3 < mid ≤ q2/3 < high；
+  切點與不合格原因計數記於 `metric_details.score_uncertainty`，分層明細於額外檔 `score_uncertainty_strata.csv`。
+  person-d 2.4.0 只有 CONCH，PLIP 相關項為 N/A（`missing_score_data`）。
+- 解讀：entropy 越低、margin 越大代表模型越「確定」；若 high-margin 層的 hit@1 明顯高於 low-margin 層，
+  表示分數具校準意義，可作為放棄／人工複核的依據。欄位非獨立樣本，故不附 CI，只作描述。
+- Exp-8 的每個 MPP variant 另複製 `mpp.<variant>.D.conch_score_{normalized_entropy,margin_top1_top2}_mean`，
+  用於觀察補值 MPP 對分數確定度的影響（不做 paired bootstrap）。
+
+### 未實作
+
+- Exp-4 的 case-weighted 平均：Exp-4 每類恰好一個代表案例，case-weighted 平均與既有的類別 macro 數學上相同，
+  故不另外輸出。
+- Tissue ratio（候選佔組織面積比例）：需要由 WSI 產生 tissue mask，超出只讀 artifact 的評估範圍。
+
 ## 輸出契約
 
 每組實驗都會建立 `evaluation_config.json`、`provenance.json`、`summary.json`、`per_case.csv`、
@@ -102,6 +185,7 @@ Grade 0；有檢索的類別 judgment 不完整時，完整 Content Hit、MRR �
 - `evaluation_errors.json` 保留 missing、invalid、failed 與被排除原因，不會靜默略過不利樣本。
 - `provenance.json` 記錄 Git SHA／dirty 狀態、metric version，以及 GT 與 artifact SHA-256。
 - Exp-4、5、6 另有規格指定的 query/chunk、DxItem/hospital、image/attribute 明細檔。
+- v1.2 起 Exp-1／2／3 另有 `candidate_budget_curve.csv`，Exp-6 另有 `score_uncertainty_strata.csv`（見上節）。
 
 原始實作與正式執行驗收見 `../../IMPLEMENTATION_AND_ACCEPTANCE_REPORT_zh-TW.md`；本次靜態審查
 修正前後差異見 `../../EVAL_METRIC_CORRECTIONS.md`。

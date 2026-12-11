@@ -23,11 +23,22 @@ from .artifacts import (
     selection_status,
     validate_clee_crosscheck,
 )
-from .constants import COVERAGE_THRESHOLDS, FIVE_CLASSES, HIT_THRESHOLDS, SEED, SEVEN_CLASSES, TOP_K
+from .constants import BOOTSTRAP_REPETITIONS, COVERAGE_THRESHOLDS, FIVE_CLASSES, HIT_THRESHOLDS, SEED, SEVEN_CLASSES, TOP_K
 from .geometry import best_overlap, coverage, geometry_from_level0, geometry_from_roi, overlap_metrics, union_geometries
 from .gt_loaders import BracsCase, ReferenceROI, load_bracs
 from .io_utils import metric_record, read_csv, stable_hash
 from .statistics import bootstrap_mean, finite_mean, monte_carlo_mean, paired_bootstrap, percentiles, safe_ratio
+
+
+# wlw_eval_v1.2 supplementary metrics (additive; existing metrics are unchanged).
+OVERLAP_MEASURES = ("iogt", "iop", "iou")
+CANDIDATE_BUDGET_K: tuple[int | None, ...] = (1, 5, 10, 20, 50, None)  # None = all candidates
+STAGE_METRIC_CODES = {"f": "F", "g": "G", "h": "H"}
+STAGE_PIPELINE_MEANING = {
+    "F": "E_rois candidates (pipeline stage E)",
+    "G": "matching-retained ROIs in H_matches (pipeline stage H)",
+    "H": "CLEE-selected ROIs in I_selected_rois (pipeline stage I)",
+}
 
 
 @dataclass(frozen=True)
@@ -180,6 +191,115 @@ def _other_mean(rows: list[dict[str, Any]], case_class: str, field: str) -> floa
 def _case_hit(rows: list[dict[str, Any]], case_class: str, stage: str, threshold: float, mode: str) -> int:
     field = f"best_iogt_{stage}" if mode == "single" else f"coverage_{stage}"
     return int(any(row[field] >= threshold for row in rows if row["reference_class"] == case_class))
+
+
+def _case_hit_single_measure(rows: list[dict[str, Any]], case_class: str, stage: str, threshold: float, measure: str) -> int:
+    """v1.2: single-ROI case hit with a chosen overlap measure (iogt / iop / iou).
+
+    Same eligibility as ``_case_hit``: 1 if some single ROI of ``stage`` overlaps some target
+    reference with ``measure >= threshold``; an empty stage set gives 0 (best overlap = 0).
+    """
+
+    field = f"best_{measure}_{stage}"
+    return int(any(row[field] >= threshold for row in rows if row["reference_class"] == case_class))
+
+
+def _budget_label(k: int | None) -> str:
+    return "all" if k is None else str(k)
+
+
+def _slide_dimension_estimates(level0_infos: Iterable[Mapping[str, Any]]) -> tuple[list[float], list[float]]:
+    widths: list[float] = []
+    heights: list[float] = []
+    for info in level0_infos:
+        xywh = info.get("xywh") if isinstance(info, Mapping) else None
+        cxcywh = info.get("cxcywh") if isinstance(info, Mapping) else None
+        if not (isinstance(xywh, (list, tuple)) and len(xywh) == 4 and isinstance(cxcywh, (list, tuple)) and len(cxcywh) == 4):
+            continue
+        try:
+            width, height = float(xywh[2]), float(xywh[3])
+            norm_width, norm_height = float(cxcywh[2]), float(cxcywh[3])
+        except (TypeError, ValueError):
+            continue
+        if all(math.isfinite(value) and value > 0 for value in (width, height, norm_width, norm_height)):
+            widths.append(width / norm_width)
+            heights.append(height / norm_height)
+    return widths, heights
+
+
+def _slide_dimensions(e_artifact: Mapping[str, Any], gt_case: BracsCase) -> dict[str, dict[str, Any]]:
+    """v1.2: level-0 slide width/height per WSI, derived from ROI metadata (no WSI is opened).
+
+    For every ROI with both ``level0_info.xywh`` (level-0 pixels) and ``level0_info.cxcywh``
+    (normalised to the slide), W = w / w_norm and H = h / h_norm; the per-WSI estimate is the
+    median over E candidates, falling back to the BRACS reference ROIs of the same WSI.
+    ``relative_spread`` = (max - min) / median-based area of the per-ROI area estimates (QC).
+    """
+
+    sources: dict[str, dict[str, list[Mapping[str, Any]]]] = defaultdict(lambda: {"E_candidates": [], "bracs_reference_rois": []})
+    for stain, roi in iter_rois(e_artifact):
+        sources[_wsi_key(stain)]["E_candidates"].append(roi.get("level0_info", {}))
+    for reference in gt_case.rois:
+        sources[reference.wsi_key]["bracs_reference_rois"].append(reference.level0_info)
+    result: dict[str, dict[str, Any]] = {}
+    for wsi, by_source in sources.items():
+        for source in ("E_candidates", "bracs_reference_rois"):
+            widths, heights = _slide_dimension_estimates(by_source[source])
+            if widths:
+                width = float(np.median(widths))
+                height = float(np.median(heights))
+                areas = [w * h for w, h in zip(widths, heights)]
+                result[wsi] = {
+                    "width": width,
+                    "height": height,
+                    "area": width * height,
+                    "method": f"median_level0_xywh_over_normalized_cxcywh:{source}",
+                    "n_estimates": len(widths),
+                    "relative_spread": float((max(areas) - min(areas)) / (width * height)) if width * height else None,
+                }
+                break
+    return result
+
+
+def _candidate_budget_diagnostics(
+    f_ids: Iterable[str],
+    predictions: Mapping[str, PredictionGeometry],
+    oracle: CoverageOracle,
+    slide_dimensions: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """v1.2 descriptive diagnostics: candidate extent and an area-ordered coverage-vs-budget curve.
+
+    E has no ranking; candidates are ordered by level-0 area (descending, ties by roi_id) only to
+    describe how much target coverage the largest k candidates carry.
+    """
+
+    ordered = sorted((roi_id for roi_id in f_ids if roi_id in predictions), key=lambda roi_id: (-predictions[roi_id].area, roi_id))
+    wsis = {predictions[roi_id].wsi_key for roi_id in ordered} or set(slide_dimensions)
+    dimensions_complete = bool(wsis) and all(wsi in slide_dimensions for wsi in wsis)
+    slide_area = float(sum(slide_dimensions[wsi]["area"] for wsi in wsis)) if dimensions_complete else None
+
+    def area_fraction(ids: list[str]) -> tuple[float | None, float]:
+        union_area = float(sum(geometry.area for geometry in _unions(ids, predictions).values()))
+        return (union_area / slide_area if slide_area else None), union_area
+
+    fraction, union_area = area_fraction(ordered)
+    methods = sorted({str(slide_dimensions[wsi]["method"]) for wsi in wsis if wsi in slide_dimensions})
+    spreads = [slide_dimensions[wsi].get("relative_spread") for wsi in wsis if wsi in slide_dimensions]
+    row: dict[str, Any] = {
+        "f_candidate_union_area_level0": union_area,
+        "f_slide_area_level0": slide_area,
+        "f_candidate_area_fraction_of_slide": fraction,
+        "f_slide_dimension_method": ";".join(methods) if methods else "unavailable",
+        "f_slide_dimension_relative_spread": max((value for value in spreads if value is not None), default=None),
+    }
+    for k in CANDIDATE_BUDGET_K:
+        label = _budget_label(k)
+        kept = ordered if k is None else ordered[:k]
+        row[f"f_area_ordered_top{label}_n"] = len(kept)
+        row[f"f_area_ordered_top{label}_insufficient_candidates"] = k is not None and len(ordered) < k
+        row[f"f_area_ordered_top{label}_target_coverage"] = oracle.coverage(kept)
+        row[f"f_area_ordered_top{label}_area_fraction_of_slide"] = area_fraction(kept)[0]
+    return row
 
 
 def _coverage_for_ids(
@@ -604,6 +724,25 @@ def evaluate_evidence_pipeline(
                 row[f"h_{name}_delta_{threshold}"] = observed - expected
                 row[f"h_{name}_enrichment_{threshold}"] = observed / expected if expected else None
             row[f"h_{name}_coverage_mean"] = baseline["coverage_mean"]
+
+        # ---- wlw_eval_v1.2 supplementary per-case fields (appended; existing fields unchanged) ----
+        # (1) single-ROI case hit under IoGT / IoP / IoU for every evaluated stage set.
+        for stage in stage_ids:
+            stage_key = stage.lower()
+            for measure in OVERLAP_MEASURES:
+                for threshold in HIT_THRESHOLDS:
+                    field = f"{stage_key}_case_hit_single_{measure}_{threshold}"
+                    if field in row:  # h + iogt is the existing primary CaseHit; never overwritten
+                        continue
+                    row[field] = _case_hit_single_measure(measurements, gt_case.case_class, stage_key, threshold, measure)
+        # (2) filter efficiency of the matching stage relative to the candidates.
+        if has_matching:
+            keep_rate = row.get("candidate_retention_g")
+            for group in ("target", "other"):
+                cer = row.get(f"cer_g_given_f_{group}")
+                row[f"g_{group}_filter_efficiency"] = cer / keep_rate if keep_rate and cer is not None else None
+        # (3) descriptive candidate extent / area-ordered budget curve.
+        row.update(_candidate_budget_diagnostics(f_ids, predictions, coverage_oracle, _slide_dimensions(e_artifact, gt_case)))
         per_case.append(row)
 
     metrics = _aggregate_evidence_metrics(per_case, per_reference, has_matching)
@@ -623,6 +762,9 @@ def evaluate_evidence_pipeline(
         "random_seed": SEED,
         "random_repetitions": random_repetitions,
     }
+    supplementary_metrics, budget_curve, supplementary_details = _supplementary_evidence_metrics(per_case, per_reference, has_matching)
+    metrics.update(supplementary_metrics)
+    details["supplementary_v1_2"] = supplementary_details
     if e_result is not None:
         metrics.update(e_result["metrics"])
         details["E"] = e_result["details"]
@@ -641,7 +783,158 @@ def evaluate_evidence_pipeline(
         "metric_details": details,
         "errors": errors,
         "e_per_roi": e_result["per_roi"] if e_result else [],
+        "candidate_budget_curve": budget_curve,
     }
+
+
+def _bootstrap_record(
+    name: str,
+    values: list[float],
+    *,
+    aggregation: str,
+    total_n: int,
+    null_reason: str,
+    unit: str = "fraction",
+    count_numerator: bool = False,
+) -> dict[str, Any]:
+    """Case-mean metric record with a case-level percentile bootstrap CI (B=5000, seed 20261204)."""
+
+    summary = bootstrap_mean(values, repetitions=BOOTSTRAP_REPETITIONS, seed=SEED)
+    ci = summary.get("ci_95")
+    return metric_record(
+        name,
+        summary.get("value"),
+        aggregation=aggregation,
+        unit=unit,
+        numerator=sum(values) if count_numerator else None,
+        denominator=len(values) if count_numerator else None,
+        eligible_n=len(values),
+        total_n=total_n,
+        null_reason=null_reason,
+        ci_low=ci[0] if isinstance(ci, list) else None,
+        ci_high=ci[1] if isinstance(ci, list) else None,
+    )
+
+
+def _supplementary_evidence_metrics(
+    rows: list[dict[str, Any]], reference_rows: list[dict[str, Any]], has_matching: bool
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """wlw_eval_v1.2 supplementary aggregates; kept apart from ``_aggregate_evidence_metrics``.
+
+    The offline fairness regression re-runs ``_aggregate_evidence_metrics`` and compares it with the
+    formal summary, so the v1.1 metric set and its values stay byte-for-byte unchanged.
+    """
+
+    evaluated = [row for row in rows if row.get("status") == "evaluated"]
+    total_n = len(rows)
+    metrics: dict[str, dict[str, Any]] = {}
+    descriptive: list[str] = []
+    stages = ("f", "g", "h") if has_matching else ("f", "h")
+
+    def finite_values(field: str) -> list[float]:
+        return [
+            float(row[field])
+            for row in evaluated
+            if row.get(field) is not None and math.isfinite(float(row[field]))
+        ]
+
+    # (1) case-hit sensitivity to the overlap measure.
+    for stage in stages:
+        code = STAGE_METRIC_CODES[stage]
+        for measure in OVERLAP_MEASURES:
+            for threshold in HIT_THRESHOLDS:
+                if stage == "h" and measure == "iogt":
+                    continue  # existing H.case_hit_single_iogt_* (primary) is unchanged
+                name = f"{code}.case_hit_single_{measure}_{str(threshold).replace('.', '_')}"
+                metrics[name] = _bootstrap_record(
+                    name, finite_values(f"{stage}_case_hit_single_{measure}_{threshold}"), aggregation="case_macro",
+                    total_n=total_n, null_reason="no_eligible_cases", count_numerator=True,
+                )
+
+    # (2) filter efficiency and aggregate H|F, H|G coverage retention.
+    if has_matching:
+        for group in ("target", "other"):
+            name = f"G.{group}_filter_efficiency"
+            metrics[name] = _bootstrap_record(
+                name, finite_values(f"g_{group}_filter_efficiency"), aggregation="case_macro", unit="ratio",
+                total_n=total_n, null_reason="no_cases_with_positive_keep_rate_and_defined_cer",
+            )
+    retention_fields = [("given_f", "h_retention_given_f", "coverage_f")]
+    if has_matching:
+        retention_fields.append(("given_g", "h_retention_given_g", "coverage_g"))
+    target_reference_rows = [row for row in reference_rows if row.get("reference_class") == row.get("case_class")]
+    for suffix, field, upstream in retention_fields:
+        name = f"H.target_coverage_retention_{suffix}"
+        metrics[name] = _bootstrap_record(
+            name, finite_values(field), aggregation="case_macro", unit="ratio",
+            total_n=total_n, null_reason=f"no_cases_with_positive_target_{upstream}",
+        )
+        pooled_h = sum(float(row.get("coverage_h") or 0.0) for row in target_reference_rows)
+        pooled_upstream = sum(float(row.get(upstream) or 0.0) for row in target_reference_rows)
+        pooled_name = f"H.pooled_target_coverage_retention_{suffix}"
+        metrics[pooled_name] = metric_record(
+            pooled_name, pooled_h / pooled_upstream if pooled_upstream else None,
+            aggregation="pooled_target_reference_coverage", unit="ratio", numerator=pooled_h, denominator=pooled_upstream,
+            eligible_n=len(target_reference_rows), total_n=len(target_reference_rows),
+            null_reason=f"all_target_references_have_zero_{upstream}",
+        )
+
+    # (3) descriptive candidate extent and area-ordered budget curve.
+    name = "F.candidate_area_fraction_of_slide"
+    metrics[name] = _bootstrap_record(
+        name, finite_values("f_candidate_area_fraction_of_slide"), aggregation="case_macro_descriptive",
+        total_n=total_n, null_reason="slide_dimensions_unavailable",
+    )
+    descriptive.append(name)
+    curve: list[dict[str, Any]] = []
+    for k in CANDIDATE_BUDGET_K:
+        label = _budget_label(k)
+        values = finite_values(f"f_area_ordered_top{label}_target_coverage")
+        name = f"F.area_ordered_budget_target_coverage_top{label}"
+        record = _bootstrap_record(
+            name, values, aggregation="case_macro_descriptive_area_ordered_no_ranking",
+            total_n=total_n, null_reason="no_eligible_cases",
+        )
+        metrics[name] = record
+        descriptive.append(name)
+        fractions = finite_values(f"f_area_ordered_top{label}_area_fraction_of_slide")
+        curve.append(
+            {
+                "k": label,
+                "ordering": "candidate level-0 area descending, ties by roi_id (descriptive; E has no ranking)",
+                "eligible_cases": len(values),
+                "total_cases": total_n,
+                "mean_target_coverage": record["value"],
+                "ci_95_low": record["ci_95"][0] if record["ci_95"] else None,
+                "ci_95_high": record["ci_95"][1] if record["ci_95"] else None,
+                "median_target_coverage": float(np.median(values)) if values else None,
+                "mean_candidates_kept": finite_mean(row.get(f"f_area_ordered_top{label}_n") for row in evaluated),
+                "cases_with_fewer_than_k_candidates": sum(bool(row.get(f"f_area_ordered_top{label}_insufficient_candidates")) for row in evaluated),
+                "mean_area_fraction_of_slide": finite_mean(fractions),
+                "area_fraction_eligible_cases": len(fractions),
+            }
+        )
+
+    details = {
+        "metric_version_added": "wlw_eval_v1.2",
+        "stage_code_meaning": STAGE_PIPELINE_MEANING,
+        "overlap_measures": {"iogt": "|P∩R|/|R|", "iop": "|P∩R|/|P|", "iou": "|P∩R|/|P∪R|"},
+        "case_hit_definition": "1[exists one ROI P in the stage set and one target reference R with measure(P,R) >= tau]; empty stage set = 0",
+        "filter_efficiency_definition": "per case CER_g_given_f_<group> / keep_rate, keep_rate = |G|/|F| = candidate_retention_g; N/A if keep_rate is 0/undefined or CER undefined",
+        "filter_efficiency_distribution": {
+            group: percentiles(row.get(f"g_{group}_filter_efficiency") for row in evaluated)
+            for group in (("target", "other") if has_matching else ())
+        },
+        "coverage_retention_definition": "per case target Cov_H / target Cov_F (given_f) or Cov_H / Cov_G (given_g) = existing per-case h_retention_given_f/g; pooled = sum over target references",
+        "slide_dimension_method": "per WSI median of level0 xywh width/height divided by normalized cxcywh width/height over E candidates (fallback: BRACS reference ROIs); tissue mask not used",
+        "slide_dimension_method_counts": dict(Counter(row.get("f_slide_dimension_method") for row in evaluated)),
+        "slide_dimension_relative_spread": percentiles(row.get("f_slide_dimension_relative_spread") for row in evaluated),
+        "candidate_budget_k": [_budget_label(k) for k in CANDIDATE_BUDGET_K],
+        "candidate_budget_ordering": "area-ordered, descriptive; E has no ranking",
+        "descriptive_only_metrics": descriptive,
+        "bootstrap": {"repetitions": BOOTSTRAP_REPETITIONS, "seed": SEED, "unit": "case", "interval": "percentile 95%"},
+    }
+    return metrics, curve, details
 
 
 def _stage_attribution(
