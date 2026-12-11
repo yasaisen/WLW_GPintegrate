@@ -1,7 +1,11 @@
 # WLW Singularity / Apptainer deployment
 
-This directory contains the five WLW SIF images and the scripts used to build,
-probe, and launch them. The SIF files contain code and runtime dependencies only.
+This directory contains the scripts used to build, probe, and launch the five
+WLW SIF images (Person A–E). `build_sif.sh` builds all five; `build_sif_onlyE.sh`
+builds only the Person E (CLEE) image. The closing configuration runs stages D–H
+locally with Docker and only CLEE on HPC, so the delivered image here is currently
+`wlw-person-e_1.2.2.sif` (see `SHA256SUMS` and `BUILD_MANIFEST.tsv`); the other
+four are built with `build_sif.sh` only when the full pipeline is run on HPC. The SIF files contain code and runtime dependencies only.
 Models, checkpoints, restricted literature, WSI files, outputs, and caches remain
 outside every image.
 
@@ -80,8 +84,9 @@ patient data in the SIF directory. In particular:
 - Person B expects the MedEmbed tree, knowledge-base index, and restricted WHO
   corpus snapshot under `reference/person_b/`.
 - Person C expects the SEGNET checkpoint under `reference/person_c/checkpoint/segnet/`.
-- Person D expects PLIP, gated CONCH, prompts, label map, and restricted WHO
-  few-shot images under `reference/person_d/`.
+- Person D expects the gated CONCH ViT-B/16 checkpoint, the visual-attribute
+  prompts, and the matching null-option list under `reference/person_d/`
+  (2.4.0 no longer uses PLIP or few-shot images).
 - Person E expects gated MedGemma, CLEE prefix checkpoint, and embedding catalog
   under `reference/person_e/`.
 
@@ -103,7 +108,8 @@ converts them sequentially with the pinned official Apptainer 1.4.3 OCI image.
 Only one temporary Docker archive is retained at a time.
 
 ```bash
-./sif/build_sif.sh
+./sif/build_sif.sh          # all five images
+./sif/build_sif_onlyE.sh    # Person E (CLEE) only
 ```
 
 Useful controls:
@@ -181,8 +187,15 @@ with the required forward limit of 500 and four-GPU pipeline parallelism:
 ```bash
 python pipeline/run_Epipeline_SIF.py \
   --load-passing-result-path ../run/output/pipeline-for-hpc \
-  --data-prefix-path /work/misaka13/datasets
+  --data-prefix-path /work/misaka13/datasets \
+  --case-list ../run/input/pipeline/BRACStest-labeled-cases.json
 ```
+
+`--case-list` (optional) restricts the run to the handed-off cases listed in a
+CaseList JSON below `run/`; `--case-id` selects single cases, and `--resume`
+continues the cases not yet recorded in `E_run_manifest.json` (intersected with
+`--case-list` when both are given). `sif/run_Epipeline.slurm.example` wraps this
+call for Slurm (four GPUs) and checks the Person E SIF checksum first.
 
 The resume runner accepts only a checksummed `clee_handoff.json` explicitly
 created by `--pass-to-hpc-clee`; it does not infer inputs from legacy result
@@ -209,8 +222,9 @@ sbatch --account=<nano4-account> --partition=<nano4-gpu-partition> \
   --has-structured-report
 ```
 
-The batch script verifies the five SIF checksums and all Person D pinned assets
-before starting the production stages. `WLW_ARTIFACTS` prevents the validation
+The batch script verifies the SIF checksums listed in `SHA256SUMS` and the Person D
+pinned assets (CONCH checkpoint, prompts, and null-option list) inside the
+Person D image before starting the production stages. `WLW_ARTIFACTS` prevents the validation
 run from overwriting an existing production output tree.
 
 Runtime selection and image paths can be overridden without editing code:

@@ -339,6 +339,17 @@ def main() -> None:
         help="run only this handed-off case_id; repeat to select multiple cases",
     )
     parser.add_argument(
+        "--case-list",
+        type=Path,
+        help=(
+            "CaseList JSON below the run directory (e.g. "
+            "../run/input/pipeline/BRACStest-labeled-cases.json); only handed-off "
+            "cases whose case_id appears in its case_list are run. Combined with "
+            "--case-id as a union and with --resume as an intersection; listed "
+            "cases absent from the handoff are reported and skipped"
+        ),
+    )
+    parser.add_argument(
         "--resume",
         action="store_true",
         help=(
@@ -349,7 +360,10 @@ def main() -> None:
     )
     args = parser.parse_args()
     if args.resume and args.case_ids:
-        parser.error("--resume selects cases itself; do not combine it with --case-id")
+        parser.error(
+            "--resume selects cases itself; do not combine it with --case-id "
+            "(use --case-list to restrict --resume)"
+        )
 
     passing_root = resolve_run_path(args.load_passing_result_path)
     if not passing_root.is_dir():
@@ -361,8 +375,16 @@ def main() -> None:
         args.data_prefix_path
     )
     requested = set(args.case_ids or [])
+    case_list_ids: set[str] | None = None
+    if args.case_list is not None:
+        case_list_ids = _case_list_selection(passing_root, args.case_list)
+        if not case_list_ids:
+            raise ValueError(
+                f"--case-list selects no handed-off case: {args.case_list}"
+            )
+        requested |= case_list_ids
     if args.resume:
-        requested = _resume_selection(passing_root)
+        requested = _resume_selection(passing_root, restrict_to=case_list_ids)
         if not requested:
             print("All handed-off cases are already recorded in E_run_manifest.json; nothing to resume.")
             return
@@ -601,8 +623,45 @@ def _write_output_manifest(
     temporary.replace(output_manifest_path)
 
 
-def _resume_selection(passing_root: Path) -> set[str]:
-    """Handed-off cases missing from E_run_manifest.json; move aside unrecorded I files."""
+def _case_list_selection(passing_root: Path, case_list: Path) -> set[str]:
+    """case_ids of a CaseList JSON that are present in the CLEE handoff."""
+
+    path = resolve_run_path(case_list)
+    if not path.is_file():
+        raise ValueError(f"--case-list must be an existing file below {RUN_ROOT.resolve()}: {path}")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    raw_cases = document.get("case_list") if isinstance(document, Mapping) else document
+    if not isinstance(raw_cases, list) or not raw_cases:
+        raise ValueError(f"--case-list must contain a non-empty case_list array: {path}")
+    listed: list[str] = []
+    for index, item in enumerate(raw_cases):
+        case_id = item.get("case_id") if isinstance(item, Mapping) else item
+        if not isinstance(case_id, str) or not case_id:
+            raise ValueError(f"--case-list entry {index} has no string case_id: {path}")
+        listed.append(case_id)
+    handoff = _load_object(passing_root / HANDOFF_FILENAME, "CLEE handoff")
+    handed_off = {
+        str(item.get("case_id"))
+        for item in handoff.get("cases", [])
+        if isinstance(item, Mapping)
+    }
+    missing = sorted(set(listed) - handed_off)
+    if missing:
+        print(
+            f"--case-list: {len(missing)} listed case(s) are not in {HANDOFF_FILENAME} "
+            f"and are skipped (see the pipeline run_manifest.json skipped_cases): {missing}"
+        )
+    return set(listed) & handed_off
+
+
+def _resume_selection(
+    passing_root: Path, restrict_to: set[str] | None = None
+) -> set[str]:
+    """Handed-off cases missing from E_run_manifest.json; move aside unrecorded I files.
+
+    With ``restrict_to``, only those case_ids are considered (and only their
+    unrecorded I files are moved aside).
+    """
 
     handoff = _load_object(passing_root / HANDOFF_FILENAME, "CLEE handoff")
     raw_cases = handoff.get("cases")
@@ -623,6 +682,8 @@ def _resume_selection(passing_root: Path) -> set[str]:
         if not isinstance(raw_case, Mapping) or not isinstance(raw_case.get("case_id"), str):
             raise ValueError("CLEE handoff contains an invalid case entry")
         case_id = raw_case["case_id"]
+        if restrict_to is not None and case_id not in restrict_to:
+            continue
         if case_id in recorded:
             continue
         pending.add(case_id)

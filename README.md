@@ -262,9 +262,9 @@ CaseList ─> Person C／WSI ROI 提案 ─> [E] ─> Person D／Visual Attribut
 1. Person A 將原始病理報告拆成結構化診斷項目 D。
 2. Person B 依 D 從正式文獻庫檢索相關段落，產生 F。
 3. Person A 結合 D 與 F，以逐 chunk 的條件分類器（凍結 Osler-4B + 6 類 head）產生視覺屬性條件 G。
-4. Person C 獨立讀取 WSI，以 CONCH 特徵與 vMF 分群提出候選 ROI，產生 E。
+4. Person C 獨立讀取 WSI，以 SEGNET 學生網路（DeepLab v3+，約 1.0 µm/px）分割組織、取出上皮連通區塊，以各區塊的外接矩形作為候選 ROI，產生 E。
 5. Person D 對 E 的每個 ROI 執行 CONCH sliding-window 視覺屬性抽取，落盤成 J。
-6. Person D 的獨立 matching 程式只讀 J 與 G：ROI 任一預測 label 命中 Must_True／High_Possibly_True／Low_Possibly_True 即通過（Must_False 不否決），產生 H。
+6. Person D 的獨立 matching 程式只讀 J 與 G，以 `positive_non_null_condition_hit` 規則產生 H：至少一個正向條件（Must_True／High_Possibly_True／Low_Possibly_True）命中非虛無選項才通過；只命中 `Absent` 等虛無選項不算（Normal(N) 條件例外），Must_False 不否決。
 7. Person E 結合 D 與 H，以 CLEE 決定最後的證據 ROI，產生 I。
 
 `pipeline/run_pipeline.py` 會把多案例輸入拆成單案 artifact；每個 D–J 檔案只包含一個 `case_id`，
@@ -313,13 +313,10 @@ model；每個有支援的診斷項目（UDH、ADH、DCIS、FEA、IC、PB）預�
 
 版本：`0.5.0`
 
-Person C 的 `components.person_c.interest_pattern` 直接讀取 WSI，使用 CONCH dense features、BCSS
-vocabulary、vMF clustering 與 zero-shot 命名提出 ROI，輸出 `E.ROIs`。ROI JSON 只保存座標、MPP 與
+Person C 的 `components.person_c.interest_pattern` 直接讀取 WSI，以 SEGNET 學生網路（DeepLab v3+，
+checkpoint 位於 `reference/person_c/checkpoint/segnet/`）在約 1.0 µm/px 分割組織類別，將上皮切成連通物件，
+填補孔洞並移除被完全包含的框後，以每個物件的最小外接矩形作為 ROI，輸出 `E.ROIs`。ROI JSON 只保存座標、MPP 與
 metadata，不把影像像素塞入 artifact；Person D、E 會依 WSI 路徑與 `level0_info` 重建影像區域。
-
-大型 WSI 的 accumulator 會依可用 VRAM 自動選擇策略：可容納時使用單次 `joint_gpu`；兩個 feature
-accumulator 無法同時放入 GPU 時，使用數學等價的 `two_pass_gpu`，將第一路正規化結果移到 system RAM
-後再處理第二路。正式 RTX 4090 執行曾處理超過 517 萬個 compact cells。
 
 座標規則、硬體需求與演算法限制請見 [Person C README](components/person_c/README.md)。
 
@@ -348,15 +345,16 @@ views 與 matching policy。
 
 版本：`1.2.2`（沒有 visual-attribute query 的 DxPair 改記 `no_visual_attribute_query_for_dx_pair`）
 
-Person E 的 `components.person_e.clee` 結合 D 與 H，以正式 CLEE checkpoint、threshold bundle 與
-label space 選擇最終證據 ROI，輸出 `I.CLEESelectedROIs`。
+Person E 的 `components.person_e.clee` 結合 D 與 H，以正式 CLEE checkpoint 與 label space 為每個合格 ROI
+評分，再以 exact 一維 two-medoids（KM2）將分數分為兩群，保留高分群作為最終證據 ROI（無 Top-K 上限、
+無 fallback），輸出 `I.CLEESelectedROIs`。
 
 CLEE 只對通過 Person D 且屬於有效診斷空間的 ROI 執行 forward。若沒有合格 ROI，native backend
 會明確記錄 `skipped_no_eligible_rois`，而不是偷偷放寬 D 的 matching 或產生假結果。因此，執行成功
 不代表每個案例都一定會得到 selected ROI；判讀 I 時應同時查看 `execution_statuses`、計數與每個 ROI
 的 `selection_history`。
 
-詳細 threshold 與 fallback policy 請見 [Person E README](components/person_e/README.md)。
+詳細 KM2 選取規則與執行設定請見 [Person E README](components/person_e/README.md)。
 
 ## Artifact 與 Contract
 
@@ -392,11 +390,11 @@ production 是無參數預設，會檢查各 config 是否真的是正式模式�
 | Stage | Production config | 模式 |
 |---|---|---|
 | Report Decompose | `person_a/configs/report_decompose.default.json` | lab_19 deterministic rules |
-| Interest Pattern | `person_c/configs/region_proposal.json` | CONCH + vMF region proposal |
+| Interest Pattern | `person_c/configs/region_proposal.json` | SEGNET epithelium region proposal |
 | Knowledge Retrieval | `person_b/configs/dense.default.json` | dense retrieval |
 | Query Generation | `person_a/configs/query_generation.production.json` | chunkwise condition classifier（Osler-4B）、single GPU |
 | Visual Filter | `person_d/configs/native.json` | CONCH sliding-window、matching enabled |
-| CLEE | `person_e/configs/native.json` | native CLEE |
+| CLEE | `person_e/configs/native.json` | native CLEE（exact 1D two-medoids） |
 
 production 強制使用 Docker executor。缺少 config、外部資產、CUDA、WSI、模型 digest 不符或輸出不合
 schema 時，程序會以 non-zero exit code 停止，不會把失敗案例寫進完成 manifest。
@@ -534,7 +532,7 @@ docker compose -f integration/compose.yaml config --quiet
   J 的 option/query 分數與 H 的 selection events，不要把合法空結果當成 crash。
 - Person E 若收到 0 個 eligible ROI，會合法地回報 `skipped_no_eligible_rois`，不會為了產生非空結果而
   繞過上游門檻。
-- Person C 是 CONCH + vMF 的研究型 ROI proposal，ROI 數量與外框大小會隨 tissue coverage 與分群改變。
+- Person C 是以 SEGNET 分割上皮的研究型 ROI proposal，ROI 數量與外框大小會隨組織量與上皮連通情形改變。
 - 全部輸出都屬研究軟體整合結果，不構成臨床診斷或模型效能認證。
 
 正式案例的實際狀態與各 stage 時間，請以該次執行產生的 `run_manifest.json` 與對應 timestamp log

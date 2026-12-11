@@ -56,8 +56,17 @@ echo "===== Person D external assets ====="
   --bind "$reference_root:/reference:ro" \
   --bind "$run_root:/run:rw" \
   "$WLW_SIF_DIR/wlw-person-d_2.4.0.sif" \
-  python -m components.person_d.verify_assets \
-    --config /app/components/person_d/configs/native.json
+  python -c '
+import json
+from components.person_d.visual_attribute_extraction import extraction_provenance, load_prompt_document
+from components.person_d.matching_filter import load_null_options
+config = json.load(open("/app/components/person_d/configs/native.json"))
+# SHA-256 of the CONCH checkpoint, prompts and matching null-option list (2.4.0 has no verify_assets module)
+extraction_provenance(config["extraction"], "cpu")
+load_prompt_document(config["extraction"])
+load_null_options(config["matching"])
+print("Person D assets OK:", config["component_version"])
+'
 
 echo "===== production pipeline ====="
 
