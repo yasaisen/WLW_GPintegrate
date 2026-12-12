@@ -7,3 +7,6 @@ sif/*.sif
 sif/*.partial
 sif/SHA256SUMS
 sif/BUILD_MANIFEST.tsv
+
+# Third-party code under non-Apache licences is not redistributed (fetch from upstream; see component README)
+components/person_c.old_v0/third_party/

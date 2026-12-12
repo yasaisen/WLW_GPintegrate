@@ -1,6 +1,7 @@
 # Digests below are pinned in assets.py and checked at runtime before the model loads
 # (mismatch -> AssetError, non-zero exit, no E artifact written).
-# Not external, shipped inside the component and checked as well:
+# Not redistributed with this repository (removed 2026-12-12 because of its CC-BY-NC-ND 4.0 licence);
+# fetch it from upstream into third_party/CONCH before use; it is checked as well:
 #   third_party/CONCH   unmodified conch/open_clip_custom + LICENSE of mahmoodlab/CONCH
 #                       @ 141cc09c7d4ff33d8eda562bd75169b457f71a62 (CC-BY-NC-ND 4.0),
 #                       tree sha256 9e6419e1c78f79406acf635529bfde1c4029f15acb97221d11e76345d187febd

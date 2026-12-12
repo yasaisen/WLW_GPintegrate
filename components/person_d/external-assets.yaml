@@ -5,6 +5,8 @@ assets:
     sha256: 40a9644b9ba0e83a74576e0a5e5f7313599fa9c9cdaf3c20f8a3e271b0e9ae7c
     required: true
     packaged_in_image: false
+    source: https://huggingface.co/MahmoodLab/CONCH
+    license_or_access_policy: "MahmoodLab/CONCH gated access (CC-BY-NC-ND 4.0); do not redistribute. Obtain it from the source after accepting the terms."
   - name: visual_attribute_prompts
     owner: person_d
     path: reference/person_d/template_ref/visual_attribute_prompts.json
@@ -12,3 +14,4 @@ assets:
     version: 1.2.2
     required: true
     packaged_in_image: false
+    license_or_access_policy: "WLW project asset; not in Git; provided with reference/ on request."
