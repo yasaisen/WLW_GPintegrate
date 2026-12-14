@@ -20,6 +20,11 @@ import torch.nn.functional as F
 from components.person_e.embedding_catalog import (
     load_embedding_bank as load_catalog_embedding_bank,
 )
+from components.person_e.dynamic_embedding import (
+    DYNAMIC_EMBEDDING_VERSION,
+    dynamic_embedding_options,
+    generate_missing_embeddings,
+)
 from components.person_e.model.contracts import Case, ROI
 from components.person_e.selection import (
     ALGORITHM,
@@ -28,7 +33,11 @@ from components.person_e.selection import (
     select_layer,
 )
 from contracts.imaging import to_rgb_on_white
-from contracts.paths import resolve_person_reference_path, resolve_run_path
+from contracts.paths import (
+    resolve_person_reference_path,
+    resolve_run_path,
+    sibling_logical_path,
+)
 
 
 FINAL_RESULT_KEY = "finalResult"
@@ -424,16 +433,54 @@ def run_native_inference(
 
     if DxItem not in support.effective_DxItem_list:
         raise ValueError(f"Native CLEE received unsupported DxItem: {DxItem}")
+    dynamic = dynamic_embedding_options(config)
     labels = support.active_DxResult_dict[DxItem]
-    if case_label not in labels:
+    checkpoint_seen = case_label in labels
+    if not checkpoint_seen and dynamic is None:
         raise ValueError(f"Native CLEE received unsupported {DxItem} result: {case_label}")
+    overlay_dir = dynamic["overlay_dir"] if dynamic is not None else None
     embeddings = load_catalog_embedding_bank(
-        embedding_path, cfg.embedding_key, cfg.model_name
+        embedding_path, cfg.embedding_key, cfg.model_name, overlay_dir
     )
+    generated_pairs: list[list[str]] = []
     if case_label not in embeddings.get(DxItem, {}):
-        raise ValueError(
-            f"CLEE embeddings are missing {DxItem}/{case_label}"
+        if dynamic is None:
+            raise ValueError(
+                f"CLEE embeddings are missing {DxItem}/{case_label}"
+            )
+        # Generate before the CLEE model is built so the two MedGemma copies
+        # never occupy GPU memory at the same time.
+        generate_missing_embeddings(
+            pairs=[(DxItem, case_label)],
+            base_dir=embedding_path,
+            overlay_dir=overlay_dir,
+            model_name=cfg.model_name,
+            model_path=weight_path / cfg.model_name,
+            device=cfg.device,
+            dtype=_dtype(options.get("dtype", "bfloat16")),
+            batch_size=dynamic["batch_size"],
+            max_length=dynamic["max_length"],
         )
+        generated_pairs.append([DxItem, case_label])
+        embeddings = load_catalog_embedding_bank(
+            embedding_path, cfg.embedding_key, cfg.model_name, overlay_dir
+        )
+        if case_label not in embeddings.get(DxItem, {}):
+            raise RuntimeError(
+                "Dynamic embedding remains unavailable after extraction: "
+                f"{DxItem}/{case_label}"
+            )
+    dynamic_metadata = {
+        "enabled": dynamic is not None,
+        "version": DYNAMIC_EMBEDDING_VERSION if dynamic is not None else None,
+        "overlay_dir": (
+            sibling_logical_path(overlay_dir) if overlay_dir is not None else None
+        ),
+        "DxItem": DxItem,
+        "DxResult": case_label,
+        "checkpoint_seen_DxResult": checkpoint_seen,
+        "generated_pairs": generated_pairs,
+    }
 
     image_root_raw = config.get("image_root")
     image_root = resolve_run_path(image_root_raw) if image_root_raw else None
@@ -573,6 +620,7 @@ def run_native_inference(
             execution_metadata={
                 "model_parallelism": parallelism_metadata,
                 "attention_backend": attention_metadata,
+                "dynamic_embedding": dynamic_metadata,
             },
         )
     finally:

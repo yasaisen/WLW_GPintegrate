@@ -343,7 +343,7 @@ views 與 matching policy。
 
 ### Person E：CLEE 證據選擇
 
-版本：`1.2.2`（沒有 visual-attribute query 的 DxPair 改記 `no_visual_attribute_query_for_dx_pair`）
+版本：`1.3.0`（可選擇開啟的動態 DxResult anchor，預設關閉；1.2.2：沒有 visual-attribute query 的 DxPair 改記 `no_visual_attribute_query_for_dx_pair`）
 
 Person E 的 `components.person_e.clee` 結合 D 與 H，以正式 CLEE checkpoint 與 label space 為每個合格 ROI
 評分，再以 exact 一維 two-medoids（KM2）將分數分為兩群，保留高分群作為最終證據 ROI（無 Top-K 上限、
@@ -425,7 +425,7 @@ wlw/person-a:0.11.2-lab25-production
 wlw/person-b:0.5.1-lab25-production
 wlw/person-c:0.5.0
 wlw/person-d:2.4.0-lab24-production
-wlw/person-e:1.2.2-lab24-production
+wlw/person-e:1.3.0-lab24-production
 ```
 
 可由專案根目錄分別建立：
@@ -435,7 +435,7 @@ docker build -f components/person_a/Dockerfile -t wlw/person-a:0.11.2-lab25-prod
 docker build -f components/person_b/Dockerfile -t wlw/person-b:0.5.1-lab25-production .
 docker build -f components/person_c/Dockerfile -t wlw/person-c:0.5.0 .
 docker build -f components/person_d/Dockerfile -t wlw/person-d:2.4.0-lab24-production .
-docker build -f components/person_e/Dockerfile -t wlw/person-e:1.2.2-lab24-production .
+docker build -f components/person_e/Dockerfile -t wlw/person-e:1.3.0-lab24-production .
 ```
 
 正式流程需要 NVIDIA Container Toolkit 與可用 CUDA GPU。已驗證環境為 RTX 4090 24 GB、driver

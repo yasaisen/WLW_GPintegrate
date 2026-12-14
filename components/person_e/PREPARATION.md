@@ -243,6 +243,7 @@ run/cache/person_e/                         # external-command/native 暫存
 - checkpoint active label space 是 authority；deployment whitelist 只能縮小，不能擴張 checkpoint 支援範圍。
 - 正式設定固定使用 `clee-261027221211` epoch 223；不載入 threshold bundle。
 - `DxItem_embeddings_2607231639.pt/` 是含 `embedding_manifest.json` 的唯讀目錄，不再是單一 `.pt` 檔。
+- 選配的動態 DxResult anchor（`backend.model.dynamic_DxResult_embeddings`，預設關閉）只把 `inference` 條目寫入 `run/` 下的 overlay catalog，不寫入上述唯讀目錄；它只擴充已支援 DxItem 的結果，不擴張 DxItem label space（見 `README.md`）。
 - evidence retention 固定使用 Exact 1D Two-Medoids；scope 是 case × DxItem × layer，所有 forward chunks 必須先合併再分群。
 - 單筆與全相等 pool 依 KM2 特殊規則選取；不套 Top-K cap，也不提供 fallback。
 - 模型、embedding、checkpoint 本體不進 Git 或 image；在 `external-assets.yaml` 記錄 revision、
@@ -279,7 +280,7 @@ non-zero exit，不得寫出部分 I。
 
 目前 component manifest 的正式需求為：
 
-- Component version：`1.2.2`
+- Component version：`1.3.0`
 - Python：`3.10`
 - CUDA runtime：`11.8`
 - GPU：必要，至少 1 張
@@ -293,7 +294,7 @@ non-zero exit，不得寫出部分 I。
 ```bash
 docker build --no-cache \
   -f components/person_e/Dockerfile \
-  -t wlw/person-e:1.2.2 .
+  -t wlw/person-e:1.3.0 .
 ```
 
 clean-machine 測試需包含 fixture CPU path 與 native GPU path。Docker build 不得下載私有模型或 checkpoint；

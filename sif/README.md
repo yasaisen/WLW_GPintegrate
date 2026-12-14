@@ -3,8 +3,10 @@
 This directory contains the scripts used to build, probe, and launch the five
 WLW SIF images (Person A–E). `build_sif.sh` builds all five; `build_sif_onlyE.sh`
 builds only the Person E (CLEE) image. The closing configuration runs stages D–H
-locally with Docker and only CLEE on HPC, so the delivered image here is currently
-`wlw-person-e_1.2.2.sif` (see `SHA256SUMS` and `BUILD_MANIFEST.tsv`); the other
+locally with Docker and only CLEE on HPC, so the delivered image here is
+`wlw-person-e_1.2.2.sif` (see `SHA256SUMS` and `BUILD_MANIFEST.tsv`), which produced the closing
+results. The runners now expect `wlw-person-e_1.3.0.sif` (adds opt-in dynamic DxResult anchors);
+build it with `build_sif_onlyE.sh` before the next HPC run; the other
 four are built with `build_sif.sh` only when the full pipeline is run on HPC. The SIF files contain code and runtime dependencies only.
 Models, checkpoints, restricted literature, WSI files, outputs, and caches remain
 outside every image.
@@ -23,7 +25,7 @@ wlw-hpc/
 │       ├── wlw-person-b_0.5.1.sif
 │       ├── wlw-person-c_0.5.0.sif
 │       ├── wlw-person-d_2.4.0.sif
-│       └── wlw-person-e_1.2.2.sif
+│       └── wlw-person-e_1.3.0.sif
 ├── reference/                 # mounted /reference:ro
 │   ├── person_a/
 │   ├── person_b/

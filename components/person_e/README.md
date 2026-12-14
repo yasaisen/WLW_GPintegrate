@@ -1,7 +1,10 @@
 # Person E: CLEE evidence selection
 
-Component version: `person-e/clee:1.2.2`.
+Component version: `person-e/clee:1.3.0`.
 
+1.3.0: optional dynamic DxResult anchors (`backend.model.dynamic_DxResult_embeddings`, off by
+default; see "Dynamic DxResult anchors (opt-in)" below). With the option off, behaviour and outputs
+are identical to 1.2.2 apart from the producer string. The closing (official) runs used 1.2.2.
 1.2.2: a dx_pair without any visual-attribute query (e.g. a non-Histologic_Type DxItem such as
 Microcalcification in the CDE pipeline, which builds queries only for Histologic_Type) is skipped with
 reason `no_visual_attribute_query_for_dx_pair` instead of the misleading
@@ -36,6 +39,44 @@ the active real-inference configuration, using prefix checkpoint
 `DxItem_embeddings_2607231639.pt/` catalog. MedGemma, embedding, and CLEE
 checkpoint paths are managed only there and resolve below sibling
 `reference/person_e/`; runtime artifacts remain below sibling `run/`.
+
+## Dynamic DxResult anchors (opt-in)
+
+CLEE scores an ROI by the cosine between its item-conditioned representation
+and a fixed anchor of the reported result, so a result absent from training
+can still be scored once an anchor exists. With
+`backend.model.dynamic_DxResult_embeddings.enabled = true` (native backend
+only), a reported `DxResultCls` of a checkpoint-supported DxItem that lies
+outside the checkpoint `active_DxResult_dict`, or lacks a catalog entry, is
+handled as follows (`dynamic_embedding.py`, ported from the development
+`dxItemEmbeddingExtractor.extract_inference_embeddings`):
+
+1. A statement is synthesised with the pretrain templates, e.g.
+   `histologic type is <result>` (`is`) and `<Result> of Histologic Type`
+   (`of`); a trailing abbreviation such as `(IC)` is removed.
+2. The frozen `medgemma-1.5-4b-it` base model (`AutoModel`, text-only causal
+   forward, bf16, batch 1, right padding, maximum 512 tokens) encodes it. The
+   anchor used by the checkpoint (`embedding_key = ["is", "eosToken"]`) is the
+   final-norm last-layer hidden state at the last non-padding token, without L2
+   normalisation; the tokenizer prepends `<bos>` and appends no EOS token. The
+   other designs of the catalog (`meanPooling`, `PTeos`, `labelMean`,
+   `anchorDelta`, `classCentered` with the fixed pretrain centroid) are stored
+   as well.
+3. The entry is published as type `inference` in a separate overlay catalog
+   below `run/`, under a file lock. The hash-verified reference catalog is never
+   written, and a pair present in both layers is rejected.
+
+Generation runs before the CLEE model is built. The I artifact records the
+setting, the overlay path, whether the result was seen by the checkpoint, and
+any generated pairs (`reference_versions.clee_inference.dynamic_DxResult_embeddings`;
+the case-result source is `structured_report.DxResultCls:checkpoint_unseen`).
+Only the structured-report value can introduce an unseen result. With the
+option off (the shipped `native.json`), behaviour is unchanged: such pairs are
+skipped as `unsupported_dx_result`. Re-encoding the seven pretrain Histologic
+Type statements with this code reproduces the reference catalog
+(`DxItem_embeddings_2607231639.pt`) for `eosToken`, `meanPooling`, `PTeos`, and
+`classCentered`. Selection quality on results unseen in training has not been
+evaluated.
 
 ## Image input
 

@@ -112,7 +112,7 @@ COMPONENTS = {
     "clee": {
         "module": "components.person_e.clee",
         "image_env": "WLW_IMAGE_PERSON_E",
-        "image": "wlw/person-e:1.2.2-lab24-production",
+        "image": "wlw/person-e:1.3.0-lab24-production",
         "gpu": True,
     },
 }

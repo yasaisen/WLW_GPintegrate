@@ -1,5 +1,5 @@
 {
-  "component_version": "person-e/clee:1.2.2",
+  "component_version": "person-e/clee:1.3.0",
   "backend": {
     "mode": "native",
     "model": {

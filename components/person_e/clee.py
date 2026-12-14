@@ -10,6 +10,7 @@ from components.person_e.adapter import (
     load_checkpoint_support,
     run_backend,
 )
+from components.person_e.dynamic_embedding import dynamic_embedding_options
 from components.person_e.selection import (
     ALGORITHM,
     ALGORITHM_VERSION,
@@ -54,6 +55,7 @@ def _mapped_case_result(
     record: Mapping[str, Any],
     DxItem: str,
     support: CheckpointSupport,
+    allow_unseen_DxResult: bool = False,
 ) -> tuple[str | None, str]:
     raw_result = record.get("DxResultCls")
     if isinstance(raw_result, str) and support.supports(DxItem, raw_result):
@@ -76,6 +78,16 @@ def _mapped_case_result(
             f"DxPair {record.get('dx_pair_id')} maps to multiple CLEE results: "
             f"{sorted(mapped_results)}"
         )
+    # A reported result outside the checkpoint label space is scored with a
+    # dynamically generated anchor only when explicitly enabled (native backend).
+    # Only the structured-report value is trusted for this; G criteria are not.
+    if (
+        allow_unseen_DxResult
+        and isinstance(raw_result, str)
+        and raw_result.strip()
+        and support.supports(DxItem)
+    ):
+        return raw_result, "structured_report.DxResultCls:checkpoint_unseen"
     return None, "unresolved"
 
 
@@ -337,10 +349,13 @@ def _record_support(
     DxItem: str,
     record: Mapping[str, Any],
     support: CheckpointSupport,
+    allow_unseen_DxResult: bool = False,
 ) -> tuple[str | None, str | None, str]:
     if DxItem not in support.effective_DxItem_list:
         return None, "unsupported_dx_item", "unresolved"
-    case_result, source = _mapped_case_result(record, DxItem, support)
+    case_result, source = _mapped_case_result(
+        record, DxItem, support, allow_unseen_DxResult
+    )
     if case_result is None:
         return None, "unsupported_dx_result", source
     return case_result, None, source
@@ -455,6 +470,8 @@ def main() -> None:
                 )
             )
 
+    dynamic_options = dynamic_embedding_options(config)
+    dynamic_by_DxItem: dict[str, dict[str, Any]] = {}
     for DxItem, d_record in d_records.items():
         h_record = h_records[DxItem]
         dx_pair_id = str(d_record["dx_pair_id"])
@@ -464,6 +481,7 @@ def main() -> None:
             DxItem=DxItem,
             record=h_record,
             support=support,
+            allow_unseen_DxResult=dynamic_options is not None,
         )
         result_sources[DxItem] = result_source
 
@@ -539,6 +557,11 @@ def main() -> None:
             selection_summaries[DxItem] = dict(
                 backend_result.selection_summary
             )
+        reported_dynamic = backend_result.execution_metadata.get(
+            "dynamic_embedding"
+        )
+        if isinstance(reported_dynamic, Mapping):
+            dynamic_by_DxItem[DxItem] = dict(reported_dynamic)
         reported_parallelism = backend_result.execution_metadata.get(
             "model_parallelism"
         )
@@ -658,6 +681,15 @@ def main() -> None:
             for item, results in support.active_DxResult_dict.items()
         },
         "case_result_sources": result_sources,
+        "dynamic_DxResult_embeddings": {
+            "enabled": dynamic_options is not None,
+            "overlay_dir": (
+                None
+                if dynamic_options is None
+                else sibling_logical_path(dynamic_options["overlay_dir"])
+            ),
+            "by_DxItem": dynamic_by_DxItem,
+        },
         "max_roi_dxitem_inputs_per_forward": int(
             config["max_roi_dxitem_inputs_per_forward"]
         ),

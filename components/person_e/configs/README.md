@@ -13,6 +13,7 @@ documents the same shape. Reference paths must stay below sibling
 | `checkpoint_config_path` | Fixture-only label-space config when no checkpoint directory is present. |
 | `backend.model.weight_path` | Parent directory of `medgemma-1.5-4b-it` and, by default, the embedding catalog named by the checkpoint config. |
 | `backend.model.embedding_path` | Optional explicit manifest-backed embedding catalog directory. `null` resolves its basename below `weight_path`. |
+| `backend.model.dynamic_DxResult_embeddings` | Optional, native only, off unless `enabled: true`. When a reported DxResult of a supported DxItem has no anchor, generate one (see `../README.md`) into `overlay_dir`, which must resolve below sibling `run/` (e.g. `../run/cache/person_e/dxresult_embeddings`). Optional `batch_size` (1) and `max_length` (512). The DxItem label space is never expanded. |
 | `image_root` | Base for relative WSI or ROI image paths. Absolute artifact paths do not use it. |
 | `max_roi_dxitem_inputs_per_forward` | Positive hierarchical chunk limit. Production defaults to the checkpoint-compatible value `500`. It never samples or drops ROIs and does not change the layer-wide KM2 scope. |
 

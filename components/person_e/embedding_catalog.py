@@ -153,16 +153,11 @@ def _resolve_embedding(
     return content[prompt_type]["embedding"][model_name][embedding_type]
 
 
-def load_embedding_bank(
-    directory: Path,
-    embedding_key: Any,
-    model_name: str | None,
-) -> dict[str, dict[str, torch.Tensor]]:
-    """Load a complete catalog without mutating the reference tree."""
+def load_catalog_entries(directory: Path) -> list[dict[str, Any]]:
+    """Return validated manifest entries with their loaded ``content``."""
 
-    selector = normalize_embedding_key(embedding_key)
     manifest = load_embedding_manifest(directory)
-    bank: dict[str, dict[str, torch.Tensor]] = {}
+    entries: list[dict[str, Any]] = []
     for entry in manifest["entries"]:
         path = directory / entry["filename"]
         if not path.is_file():
@@ -173,8 +168,54 @@ def load_embedding_bank(
         content = payload.get("content")
         if not isinstance(content, Mapping) or not content:
             raise ValueError(f"Embedding content is invalid: {path}")
+        entries.append({**entry, "content": content, "path": path})
+    return entries
+
+
+def _layer_entries(
+    directory: Path, overlay_directory: Path | None
+) -> list[dict[str, Any]]:
+    entries = load_catalog_entries(directory)
+    if overlay_directory is None or not (
+        overlay_directory / EMBEDDING_MANIFEST_FILENAME
+    ).is_file():
+        return entries
+    base_pairs = {(entry["dx_item"], entry["dx_result"]) for entry in entries}
+    for entry in load_catalog_entries(overlay_directory):
+        if entry["type"] != "inference":
+            raise ValueError(
+                "Dynamic embedding overlay may contain only inference entries: "
+                f"{entry['path']}"
+            )
+        pair = (entry["dx_item"], entry["dx_result"])
+        if pair in base_pairs:
+            raise ValueError(
+                f"Embedding pair {pair!r} exists in both the reference catalog "
+                "and the dynamic overlay"
+            )
+        entries.append(entry)
+    return entries
+
+
+def load_embedding_bank(
+    directory: Path,
+    embedding_key: Any,
+    model_name: str | None,
+    overlay_directory: Path | None = None,
+) -> dict[str, dict[str, torch.Tensor]]:
+    """Load a complete catalog without mutating the reference tree.
+
+    ``overlay_directory`` optionally adds ``inference`` entries produced by
+    :mod:`components.person_e.dynamic_embedding`; a missing overlay manifest is
+    treated as an empty overlay.
+    """
+
+    selector = normalize_embedding_key(embedding_key)
+    bank: dict[str, dict[str, torch.Tensor]] = {}
+    for entry in _layer_entries(directory, overlay_directory):
+        path = entry["path"]
         try:
-            raw_embedding = _resolve_embedding(content, selector, model_name)
+            raw_embedding = _resolve_embedding(entry["content"], selector, model_name)
         except (KeyError, TypeError) as error:
             raise ValueError(
                 f"Embedding selector {selector!r} is unavailable in {path}"

@@ -27,7 +27,7 @@ SIF_IMAGES = {
     "interest_pattern": ("WLW_SIF_PERSON_C", "wlw-person-c_0.5.0.sif"),
     "visual_attribute_extraction": ("WLW_SIF_PERSON_D", "wlw-person-d_2.4.0.sif"),
     "visual_filter": ("WLW_SIF_PERSON_D", "wlw-person-d_2.4.0.sif"),
-    "clee": ("WLW_SIF_PERSON_E", "wlw-person-e_1.2.2.sif"),
+    "clee": ("WLW_SIF_PERSON_E", "wlw-person-e_1.3.0.sif"),
 }
 
 COMPONENT_MODULES = {
